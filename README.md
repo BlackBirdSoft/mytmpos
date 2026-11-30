@@ -2,6 +2,10 @@
 
 Application mobile MyTMPOS de caisse et gestion commerciale.
 
+Consulte [la documentation du Module 1](docs/MODULE_1_INSTALLATION.md) pour
+configurer l’adresse TicketMarchand, les préférences régionales, les diagnostics
+et la réinitialisation locale.
+
 ## Compilation Android par GitHub Actions
 
 Le workflow `Android Debug APK` se lance à chaque push sur `main`, pour chaque
