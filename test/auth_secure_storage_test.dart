@@ -133,6 +133,9 @@ class _MemorySecretStorage implements AuthSecretStorage {
   Future<String?> read(String key) async => values[key];
 
   @override
+  Future<Map<String, String>> readAll() async => Map.from(values);
+
+  @override
   Future<void> write(String key, String value) async {
     values[key] = value;
   }

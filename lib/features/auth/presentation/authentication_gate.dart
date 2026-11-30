@@ -8,9 +8,11 @@ import '../../../core/auth/auth_secure_storage.dart';
 import '../../../core/auth/auth_session_controller.dart';
 import '../../../core/localization/app_localizations.dart';
 import '../../../core/network/server_diagnostics.dart';
+import '../../../features/dashboard/data/pending_sales_repository.dart';
+import '../../../features/dashboard/presentation/dashboard_screen.dart';
 import '../../../features/diagnostics/presentation/diagnostics_screen.dart';
+import '../../../features/products/data/product_catalog_repository.dart';
 import '../../../features/settings/presentation/settings_screen.dart';
-import 'authenticated_home_screen.dart';
 import 'login_screen.dart';
 import 'pin_screens.dart';
 
@@ -18,11 +20,15 @@ class AuthenticationGate extends StatefulWidget {
   const AuthenticationGate({
     required this.settingsController,
     required this.diagnostics,
+    required this.pendingSalesRepository,
+    required this.productCatalogRepository,
     super.key,
   });
 
   final AppSettingsController settingsController;
   final ServerDiagnosticsService diagnostics;
+  final PendingSalesRepository pendingSalesRepository;
+  final ProductCatalogRepository productCatalogRepository;
 
   @override
   State<AuthenticationGate> createState() => _AuthenticationGateState();
@@ -125,8 +131,10 @@ class _AuthenticationGateState extends State<AuthenticationGate>
               onLogout: _controller.logout,
             );
           }
-          return AuthenticatedHomeScreen(
-            controller: _controller,
+          return DashboardScreen(
+            authController: _controller,
+            pendingSalesRepository: widget.pendingSalesRepository,
+            productCatalogRepository: widget.productCatalogRepository,
             onOpenDiagnostics: _openDiagnostics,
           );
         },

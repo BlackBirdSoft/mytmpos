@@ -129,6 +129,139 @@ void main() {
     },
   );
 
+  test('loads server-confirmed dashboard for the selected location', () async {
+    final transport = _FakeAuthTransport([
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+      ),
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({'data': _dashboardResponse(fixedTime)}),
+      ),
+    ]);
+    final service = AuthApiService(
+      serverUrl: 'https://store.example.com',
+      transport: transport,
+      clock: () => fixedTime,
+    );
+    final session = await service.login(
+      username: 'cashier',
+      password: 'secret',
+      deviceUuid: deviceUuid,
+      deviceName: 'MyTMPOS Android',
+      platform: 'android',
+    );
+
+    final data = await service.fetchDashboard(session, 9);
+
+    expect(transport.requests.last.method, 'GET');
+    expect(transport.requests.last.uri.path, '/api/mytmpos/dashboard');
+    expect(transport.requests.last.uri.queryParameters['location_id'], '9');
+    expect(
+      transport.requests.last.headers['authorization'],
+      'Bearer ${session.accessToken}',
+    );
+    expect(data['confirmed']['sales_count'], 4);
+    service.close();
+  });
+
+  test(
+    'loads catalog by authorized location, filters, and sync cursor',
+    () async {
+      final syncToken = fixedTime.toIso8601String();
+      final transport = _FakeAuthTransport([
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+        ),
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': _catalogResponse(syncToken)}),
+        ),
+      ]);
+      final service = AuthApiService(
+        serverUrl: 'https://store.example.com',
+        transport: transport,
+        clock: () => fixedTime,
+      );
+      final session = await service.login(
+        username: 'cashier',
+        password: 'secret',
+        deviceUuid: deviceUuid,
+        deviceName: 'MyTMPOS Android',
+        platform: 'android',
+      );
+
+      final data = await service.fetchCatalog(
+        session,
+        locationId: 9,
+        search: 'café',
+        searchBy: 'name',
+        categoryId: 7,
+        brandId: 3,
+        page: 2,
+        perPage: 25,
+        updatedSince: syncToken,
+      );
+
+      expect(transport.requests.last.method, 'GET');
+      expect(transport.requests.last.uri.path, '/api/mytmpos/catalog');
+      expect(transport.requests.last.uri.queryParameters, {
+        'location_id': '9',
+        'search': 'café',
+        'search_by': 'name',
+        'category_id': '7',
+        'brand_id': '3',
+        'page': '2',
+        'per_page': '25',
+        'updated_since': syncToken,
+      });
+      expect(
+        transport.requests.last.headers['authorization'],
+        'Bearer ${session.accessToken}',
+      );
+      expect(data['meta']['has_more'], isFalse);
+      service.close();
+    },
+  );
+
+  test('omits empty optional catalog filters from the request', () async {
+    final syncToken = fixedTime.toIso8601String();
+    final transport = _FakeAuthTransport([
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+      ),
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({'data': _catalogResponse(syncToken)}),
+      ),
+    ]);
+    final service = AuthApiService(
+      serverUrl: 'https://store.example.com',
+      transport: transport,
+      clock: () => fixedTime,
+    );
+    final session = await service.login(
+      username: 'cashier',
+      password: 'secret',
+      deviceUuid: deviceUuid,
+      deviceName: 'MyTMPOS Android',
+      platform: 'android',
+    );
+
+    await service.fetchCatalog(session, locationId: 9);
+
+    expect(transport.requests.last.uri.queryParameters, {
+      'location_id': '9',
+      'search_by': 'any',
+      'page': '1',
+      'per_page': '30',
+    });
+    service.close();
+  });
+
   test(
     'rotates a session while preserving the original device identity',
     () async {
@@ -231,6 +364,51 @@ Map<String, Object?> _sessionResponse(
     'can_manage_business_devices': false,
   };
 }
+
+Map<String, Object?> _dashboardResponse(DateTime generatedAt) => {
+  'generated_at': generatedAt.toIso8601String(),
+  'business_date': '2025-06-01',
+  'location': {'id': 9, 'name': 'Boutique centre'},
+  'currency': {'code': 'XAF', 'symbol': 'FCFA'},
+  'confirmed': {
+    'sales_amount': 12500,
+    'sales_count': 4,
+    'sold_units': 7,
+    'payments_received': 10000,
+    'payments_by_method': [
+      {'method': 'cash', 'amount': 10000},
+    ],
+    'recent_operations': [
+      {
+        'id': 15,
+        'reference': 'INV-15',
+        'occurred_at': generatedAt.toIso8601String(),
+        'amount': 12500,
+        'payment_status': 'partial',
+      },
+    ],
+  },
+  'cash_register': {
+    'status': 'open',
+    'opened_at': generatedAt.toIso8601String(),
+  },
+  'alerts': [],
+};
+
+Map<String, Object?> _catalogResponse(String syncToken) => {
+  'items': [],
+  'filters': {'categories': [], 'brands': []},
+  'promotions': [],
+  'recently_sold': [],
+  'meta': {
+    'page': 2,
+    'per_page': 25,
+    'total': 0,
+    'last_page': 1,
+    'has_more': false,
+    'sync_token': syncToken,
+  },
+};
 
 class _FakeAuthRequest {
   const _FakeAuthRequest({

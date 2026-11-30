@@ -19,6 +19,30 @@ class NoBusinessDataYetResetCoordinator
   Future<void> clearLocalBusinessData() async {}
 }
 
+class CompositeBusinessDataResetCoordinator
+    implements LocalBusinessDataResetCoordinator {
+  const CompositeBusinessDataResetCoordinator(this.coordinators);
+
+  final List<LocalBusinessDataResetCoordinator> coordinators;
+
+  @override
+  Future<bool> hasUnsynchronizedOperations() async {
+    for (final coordinator in coordinators) {
+      if (await coordinator.hasUnsynchronizedOperations()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  Future<void> clearLocalBusinessData() async {
+    for (final coordinator in coordinators) {
+      await coordinator.clearLocalBusinessData();
+    }
+  }
+}
+
 class PendingOperationsException implements Exception {
   const PendingOperationsException();
 }

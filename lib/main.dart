@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'app/app_settings_controller.dart';
+import 'core/auth/auth_secure_storage.dart';
 import 'core/config/app_settings_repository.dart';
 import 'core/localization/app_localizations.dart';
 import 'core/network/server_diagnostics.dart';
 import 'features/dashboard/presentation/home_screen.dart';
+import 'features/dashboard/data/pending_sales_repository.dart';
+import 'features/products/data/product_catalog_repository.dart';
 import 'features/installation/presentation/server_configuration_screen.dart';
 import 'features/auth/presentation/authentication_gate.dart';
 import 'app/theme/app_theme.dart';
@@ -28,8 +31,18 @@ class MainApp extends StatefulWidget {
 class _MainAppState extends State<MainApp> {
   late final AppSettingsRepository _settingsRepository =
       SharedPreferencesAppSettingsRepository();
+  late final FlutterAuthSecretStorage _secureStorage =
+      FlutterAuthSecretStorage();
+  late final PendingSalesRepository _pendingSalesRepository =
+      PendingSalesRepository(storage: _secureStorage);
+  late final ProductCatalogRepository _productCatalogRepository =
+      ProductCatalogRepository(storage: _secureStorage);
   late final AppSettingsController _controller = AppSettingsController(
     repository: _settingsRepository,
+    resetCoordinator: CompositeBusinessDataResetCoordinator([
+      _pendingSalesRepository,
+      _productCatalogRepository,
+    ]),
   );
   late final ServerDiagnosticsService _diagnostics = ServerDiagnosticsService(
     settingsRepository: _settingsRepository,
@@ -75,6 +88,8 @@ class _MainAppState extends State<MainApp> {
               : _ApplicationHome(
                   controller: _controller,
                   diagnostics: _diagnostics,
+                  pendingSalesRepository: _pendingSalesRepository,
+                  productCatalogRepository: _productCatalogRepository,
                 ),
         );
       },
@@ -83,10 +98,17 @@ class _MainAppState extends State<MainApp> {
 }
 
 class _ApplicationHome extends StatelessWidget {
-  const _ApplicationHome({required this.controller, required this.diagnostics});
+  const _ApplicationHome({
+    required this.controller,
+    required this.diagnostics,
+    required this.pendingSalesRepository,
+    required this.productCatalogRepository,
+  });
 
   final AppSettingsController controller;
   final ServerDiagnosticsService diagnostics;
+  final PendingSalesRepository pendingSalesRepository;
+  final ProductCatalogRepository productCatalogRepository;
 
   @override
   Widget build(BuildContext context) {
@@ -110,6 +132,8 @@ class _ApplicationHome extends StatelessWidget {
       key: ValueKey(controller.settings!.serverUrl),
       settingsController: controller,
       diagnostics: diagnostics,
+      pendingSalesRepository: pendingSalesRepository,
+      productCatalogRepository: productCatalogRepository,
     );
   }
 }

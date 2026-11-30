@@ -10,6 +10,8 @@ import 'auth_models.dart';
 abstract interface class AuthSecretStorage {
   Future<String?> read(String key);
 
+  Future<Map<String, String>> readAll();
+
   Future<void> write(String key, String value);
 
   Future<void> delete(String key);
@@ -25,6 +27,18 @@ class FlutterAuthSecretStorage implements AuthSecretStorage {
   Future<String?> read(String key) async {
     try {
       return await _storage.read(key: key);
+    } on PlatformException catch (error) {
+      throw AuthSessionStorageException(
+        'Impossible de lire le stockage sécurisé.',
+        cause: error,
+      );
+    }
+  }
+
+  @override
+  Future<Map<String, String>> readAll() async {
+    try {
+      return await _storage.readAll();
     } on PlatformException catch (error) {
       throw AuthSessionStorageException(
         'Impossible de lire le stockage sécurisé.',

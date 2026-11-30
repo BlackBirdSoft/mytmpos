@@ -244,6 +244,78 @@ class AuthSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<Map<String, dynamic>> fetchDashboard() async {
+    var current = await _ensureFreshSession();
+    var location = selectedWorkLocation;
+    if (location == null) {
+      throw StateError('A work location must be selected first.');
+    }
+
+    try {
+      return await api.fetchDashboard(current, location.id);
+    } on AuthApiException catch (error) {
+      if (error.statusCode != 401) {
+        rethrow;
+      }
+      current = await _refresh(current);
+      location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('No authorized work location is available.');
+      }
+      return api.fetchDashboard(current, location.id);
+    }
+  }
+
+  Future<Map<String, dynamic>> fetchCatalog({
+    String? search,
+    String searchBy = 'any',
+    int? categoryId,
+    int? brandId,
+    int page = 1,
+    int perPage = 30,
+    String? updatedSince,
+  }) async {
+    var current = await _ensureFreshSession();
+    var location = selectedWorkLocation;
+    if (location == null) {
+      throw StateError('A work location must be selected first.');
+    }
+
+    try {
+      return await api.fetchCatalog(
+        current,
+        locationId: location.id,
+        search: search,
+        searchBy: searchBy,
+        categoryId: categoryId,
+        brandId: brandId,
+        page: page,
+        perPage: perPage,
+        updatedSince: updatedSince,
+      );
+    } on AuthApiException catch (error) {
+      if (error.statusCode != 401) {
+        rethrow;
+      }
+      current = await _refresh(current);
+      location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('No authorized work location is available.');
+      }
+      return api.fetchCatalog(
+        current,
+        locationId: location.id,
+        search: search,
+        searchBy: searchBy,
+        categoryId: categoryId,
+        brandId: brandId,
+        page: page,
+        perPage: perPage,
+        updatedSince: updatedSince,
+      );
+    }
+  }
+
   Future<void> logout() async {
     final current = session;
     Object? remoteError;

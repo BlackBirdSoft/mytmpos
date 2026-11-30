@@ -134,6 +134,47 @@ class AuthApiService {
     return AuthLocation.fromJson(Map<String, dynamic>.from(location));
   }
 
+  Future<Map<String, dynamic>> fetchDashboard(
+    AuthSession session,
+    int locationId,
+  ) {
+    return _request(
+      'GET',
+      'dashboard',
+      accessToken: session.accessToken,
+      query: {'location_id': '$locationId'},
+    );
+  }
+
+  Future<Map<String, dynamic>> fetchCatalog(
+    AuthSession session, {
+    required int locationId,
+    String? search,
+    String searchBy = 'any',
+    int? categoryId,
+    int? brandId,
+    int page = 1,
+    int perPage = 30,
+    String? updatedSince,
+  }) {
+    final query = <String, String>{
+      'location_id': '$locationId',
+      'search_by': searchBy,
+      'page': '$page',
+      'per_page': '$perPage',
+      'search': ?search,
+      'category_id': ?categoryId?.toString(),
+      'brand_id': ?brandId?.toString(),
+      'updated_since': ?updatedSince,
+    };
+    return _request(
+      'GET',
+      'catalog',
+      accessToken: session.accessToken,
+      query: query,
+    );
+  }
+
   Future<void> logout(AuthSession session) async {
     await _request(
       'POST',
@@ -175,6 +216,7 @@ class AuthApiService {
     String endpoint, {
     Map<String, Object?>? body,
     String? accessToken,
+    Map<String, String>? query,
     bool requireData = true,
   }) async {
     final baseUri = _serverUri!;
@@ -187,7 +229,7 @@ class AuthApiService {
     final basePath = baseUri.path.replaceFirst(RegExp(r'/+$'), '');
     final uri = baseUri.replace(
       path: '$basePath/api/mytmpos/$endpoint',
-      query: null,
+      queryParameters: query,
       fragment: null,
     );
     final headers = <String, String>{};
