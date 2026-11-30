@@ -18,3 +18,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/branding/mytmpos-logo-principal.png
+    - assets/branding/mytmpos-logo-monochrome.png
+    - assets/branding/mytmpos-app-icon-1024.png
+    - assets/branding/mytmpos-splash-screen.png
