@@ -49,12 +49,14 @@ contrôles d’installation :
 
 - `GET /api/mytmpos/health` — réponse minimale `{"status":"ok"}`.
 - `GET /api/mytmpos/compatibility` — identifiant du contrat, versions minimales,
-  capacités du Module 1 et avertissements éventuels.
+  capacités des modules 1 et 2 et avertissements éventuels.
 
 Ils ne lisent pas la base de données et n’exposent aucune donnée métier ou
 utilisateur. Le détail du contrat est dans
 [`docs/mytmpos-module-1-api.md`](../../../docs/mytmpos-module-1-api.md) du projet
-Laravel.
+Laravel. Une fois le serveur configuré, MyTMPOS ouvre le parcours de connexion.
+L’API et les politiques du Module 2 sont décrites dans
+[`MODULE_2_AUTHENTICATION.md`](MODULE_2_AUTHENTICATION.md).
 
 ## Tests
 

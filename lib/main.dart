@@ -8,8 +8,7 @@ import 'core/localization/app_localizations.dart';
 import 'core/network/server_diagnostics.dart';
 import 'features/dashboard/presentation/home_screen.dart';
 import 'features/installation/presentation/server_configuration_screen.dart';
-import 'features/diagnostics/presentation/diagnostics_screen.dart';
-import 'features/settings/presentation/settings_screen.dart';
+import 'features/auth/presentation/authentication_gate.dart';
 import 'app/theme/app_theme.dart';
 import 'shared/widgets/app_button.dart';
 import 'shared/widgets/app_text.dart';
@@ -107,19 +106,10 @@ class _ApplicationHome extends StatelessWidget {
       );
     }
 
-    return DiagnosticsScreen(
-      controller: controller,
+    return AuthenticationGate(
+      key: ValueKey(controller.settings!.serverUrl),
+      settingsController: controller,
       diagnostics: diagnostics,
-      onOpenSettings: () {
-        Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => SettingsScreen(
-              controller: controller,
-              diagnostics: diagnostics,
-            ),
-          ),
-        );
-      },
     );
   }
 }

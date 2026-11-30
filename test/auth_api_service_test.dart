@@ -1,0 +1,270 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mytmpos/core/auth/auth_api_service.dart';
+import 'package:mytmpos/core/network/server_diagnostics.dart';
+
+void main() {
+  const deviceUuid = 'fc3c4a22-74f9-4c4a-a9c2-7a808a310e82';
+  final fixedTime = DateTime.utc(2025, 6, 1, 12);
+
+  test('sends TicketMarchand credentials and parses session context', () async {
+    final transport = _FakeAuthTransport([
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+      ),
+    ]);
+    final service = AuthApiService(
+      serverUrl: 'https://store.example.com/shop',
+      transport: transport,
+      clock: () => fixedTime,
+    );
+
+    final session = await service.login(
+      username: 'cashier',
+      password: 'secret',
+      deviceUuid: deviceUuid,
+      deviceName: 'MyTMPOS Android',
+      platform: 'android',
+    );
+
+    expect(transport.requests.single.method, 'POST');
+    expect(
+      transport.requests.single.uri,
+      Uri.parse('https://store.example.com/shop/api/mytmpos/auth/login'),
+    );
+    final body = jsonDecode(transport.requests.single.body!) as Map;
+    expect(body['username'], 'cashier');
+    expect(body['password'], 'secret');
+    expect(body['device_uuid'], deviceUuid);
+    expect(body.containsKey('business_id'), isFalse);
+    expect(session.userId, 17);
+    expect(session.userEmail, 'camille@example.com');
+    expect(session.userPhone, '0123456789');
+    expect(session.businessId, 4);
+    expect(session.businessCurrencyCode, 'XAF');
+    expect(session.businessTimeZone, 'Africa/Douala');
+    expect(session.permissions, ['sell.create', 'location.9']);
+    expect(session.locations.single.name, 'Boutique centre');
+    expect(session.locations.single.code, 'CTR');
+    expect(session.subscriptionActive, isTrue);
+    expect(session.offlineGraceDays, 30);
+    service.close();
+  });
+
+  test('never sends authentication credentials over public HTTP', () async {
+    final transport = _FakeAuthTransport([]);
+    final service = AuthApiService(
+      serverUrl: 'http://store.example.com',
+      transport: transport,
+    );
+
+    await expectLater(
+      service.login(
+        username: 'cashier',
+        password: 'secret',
+        deviceUuid: deviceUuid,
+        deviceName: 'MyTMPOS Android',
+        platform: 'android',
+      ),
+      throwsA(isA<AuthTransportException>()),
+    );
+    expect(transport.requests, isEmpty);
+    service.close();
+  });
+
+  test(
+    'validates work-location selection with the authenticated server',
+    () async {
+      final transport = _FakeAuthTransport([
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+        ),
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({
+            'data': {
+              'location': {
+                'id': 9,
+                'name': 'Boutique centre',
+                'code': 'CTR',
+                'address': 'Centre-ville',
+                'phone': '0123456789',
+                'email': 'centre@example.com',
+              },
+            },
+          }),
+        ),
+      ]);
+      final service = AuthApiService(
+        serverUrl: 'https://store.example.com',
+        transport: transport,
+        clock: () => fixedTime,
+      );
+      final session = await service.login(
+        username: 'cashier',
+        password: 'secret',
+        deviceUuid: deviceUuid,
+        deviceName: 'MyTMPOS Android',
+        platform: 'android',
+      );
+
+      final location = await service.selectWorkLocation(session, 9);
+
+      expect(transport.requests.last.method, 'POST');
+      expect(
+        transport.requests.last.uri.path,
+        '/api/mytmpos/auth/locations/select',
+      );
+      expect(
+        transport.requests.last.headers['authorization'],
+        'Bearer ${session.accessToken}',
+      );
+      expect(jsonDecode(transport.requests.last.body!)['location_id'], 9);
+      expect(location.name, 'Boutique centre');
+      expect(location.code, 'CTR');
+      service.close();
+    },
+  );
+
+  test(
+    'rotates a session while preserving the original device identity',
+    () async {
+      final firstResponse = _sessionResponse(fixedTime);
+      final secondResponse = _sessionResponse(
+        fixedTime.add(const Duration(minutes: 15)),
+        accessToken: 'b' * 64,
+        refreshToken: 'c' * 64,
+      );
+      final transport = _FakeAuthTransport([
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': firstResponse}),
+        ),
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': secondResponse}),
+        ),
+      ]);
+      final service = AuthApiService(
+        serverUrl: 'https://store.example.com',
+        transport: transport,
+        clock: () => fixedTime.add(const Duration(minutes: 15)),
+      );
+      final original = await service.login(
+        username: 'cashier',
+        password: 'secret',
+        deviceUuid: deviceUuid,
+        deviceName: 'MyTMPOS Android',
+        platform: 'android',
+      );
+
+      final refreshed = await service.refresh(original);
+
+      expect(transport.requests.last.method, 'POST');
+      expect(transport.requests.last.uri.path, '/api/mytmpos/auth/refresh');
+      final refreshBody = jsonDecode(transport.requests.last.body!) as Map;
+      expect(refreshBody['session_id'], original.sessionId);
+      expect(refreshBody['device_uuid'], deviceUuid);
+      expect(refreshBody['refresh_token'], original.refreshToken);
+      expect(refreshed.accessToken, 'b' * 64);
+      expect(refreshed.refreshToken, 'c' * 64);
+      expect(refreshed.deviceUuid, deviceUuid);
+      service.close();
+    },
+  );
+}
+
+Map<String, Object?> _sessionResponse(
+  DateTime serverTime, {
+  String? accessToken,
+  String? refreshToken,
+}) {
+  return {
+    'session_id': 'f8ba975b-7d59-45f2-8d85-f68af895c152',
+    'access_token': accessToken ?? List.filled(64, 'a').join(),
+    'refresh_token': refreshToken ?? List.filled(64, 'r').join(),
+    'access_expires_at': serverTime
+        .add(const Duration(minutes: 15))
+        .toIso8601String(),
+    'refresh_expires_at': serverTime
+        .add(const Duration(days: 30))
+        .toIso8601String(),
+    'offline_grace_days': 30,
+    'server_time': serverTime.toIso8601String(),
+    'device': {
+      'id': 8,
+      'uuid': 'fc3c4a22-74f9-4c4a-a9c2-7a808a310e82',
+      'name': 'MyTMPOS Android',
+      'platform': 'android',
+    },
+    'user': {
+      'id': 17,
+      'username': 'cashier',
+      'full_name': 'Camille Marchand',
+      'email': 'camille@example.com',
+      'phone': '0123456789',
+    },
+    'business': {
+      'id': 4,
+      'name': 'Boutique centrale',
+      'time_zone': 'Africa/Douala',
+      'currency': {'name': 'Franc CFA', 'code': 'XAF', 'symbol': 'FCFA'},
+    },
+    'subscription': {
+      'active': true,
+      'expires_at': serverTime.add(const Duration(days: 60)).toIso8601String(),
+    },
+    'permissions': ['sell.create', 'location.9'],
+    'locations': [
+      {
+        'id': 9,
+        'name': 'Boutique centre',
+        'code': 'CTR',
+        'address': 'Centre-ville',
+        'phone': '0123456789',
+        'email': 'centre@example.com',
+      },
+    ],
+    'can_manage_business_devices': false,
+  };
+}
+
+class _FakeAuthRequest {
+  const _FakeAuthRequest({
+    required this.uri,
+    required this.method,
+    required this.headers,
+    required this.body,
+  });
+
+  final Uri uri;
+  final String method;
+  final Map<String, String> headers;
+  final String? body;
+}
+
+class _FakeAuthTransport implements AuthHttpTransport {
+  _FakeAuthTransport(this._responses);
+
+  final List<ApiHttpResponse> _responses;
+  final requests = <_FakeAuthRequest>[];
+
+  @override
+  Future<ApiHttpResponse> send(
+    Uri uri, {
+    required String method,
+    Map<String, String> headers = const {},
+    String? body,
+  }) async {
+    requests.add(
+      _FakeAuthRequest(uri: uri, method: method, headers: headers, body: body),
+    );
+    return _responses.removeAt(0);
+  }
+
+  @override
+  void close() {}
+}
