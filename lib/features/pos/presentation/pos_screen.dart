@@ -1830,6 +1830,18 @@ class _PosScreenState extends State<PosScreen>
         title: const Text('Point de vente'),
         actions: [
           IconButton(
+            tooltip: 'Synchroniser les produits',
+            onPressed: _catalogController.isSyncing
+                ? null
+                : () => unawaited(_catalogController.synchronize()),
+            icon: _catalogController.isSyncing
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync),
+          ),
+          IconButton(
             tooltip: 'Scanner un code-barres',
             onPressed: _openScanner,
             icon: const Icon(Icons.qr_code_scanner),
@@ -1964,9 +1976,7 @@ class _PosScreenState extends State<PosScreen>
                     ),
                   ),
                   FilledButton.icon(
-                    onPressed: _cart.isEmpty
-                        ? null
-                        : () => _tabController.animateTo(1),
+                    onPressed: () => _tabController.animateTo(1),
                     icon: const Icon(Icons.shopping_cart_checkout),
                     label: const Text('Voir le panier'),
                   ),
@@ -2049,7 +2059,14 @@ class _PosScreenState extends State<PosScreen>
               return const Center(child: CircularProgressIndicator());
             }
             if (products.isEmpty) {
-              return const Center(child: Text('Aucun produit correspondant.'));
+              return Center(
+                child: Text(
+                  _catalogController.searchTerm.isEmpty && !_showOnlyFavorites
+                      ? 'Aucun produit disponible dans cet emplacement. Synchronisez le catalogue ou vérifiez vos autorisations.'
+                      : 'Aucun produit correspondant.',
+                  textAlign: TextAlign.center,
+                ),
+              );
             }
             final screenWidth = MediaQuery.sizeOf(context).width;
             final columns = screenWidth >= 1000
