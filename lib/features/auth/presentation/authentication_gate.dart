@@ -12,6 +12,7 @@ import '../../../features/dashboard/data/pending_sales_repository.dart';
 import '../../../features/dashboard/presentation/dashboard_screen.dart';
 import '../../../features/diagnostics/presentation/diagnostics_screen.dart';
 import '../../../features/products/data/product_catalog_repository.dart';
+import '../../../features/pos/data/pos_local_repository.dart';
 import '../../../features/settings/presentation/settings_screen.dart';
 import 'login_screen.dart';
 import 'pin_screens.dart';
@@ -22,6 +23,7 @@ class AuthenticationGate extends StatefulWidget {
     required this.diagnostics,
     required this.pendingSalesRepository,
     required this.productCatalogRepository,
+    required this.posLocalRepository,
     super.key,
   });
 
@@ -29,6 +31,7 @@ class AuthenticationGate extends StatefulWidget {
   final ServerDiagnosticsService diagnostics;
   final PendingSalesRepository pendingSalesRepository;
   final ProductCatalogRepository productCatalogRepository;
+  final PosLocalRepository posLocalRepository;
 
   @override
   State<AuthenticationGate> createState() => _AuthenticationGateState();
@@ -135,6 +138,7 @@ class _AuthenticationGateState extends State<AuthenticationGate>
             authController: _controller,
             pendingSalesRepository: widget.pendingSalesRepository,
             productCatalogRepository: widget.productCatalogRepository,
+            posLocalRepository: widget.posLocalRepository,
             onOpenDiagnostics: _openDiagnostics,
           );
         },

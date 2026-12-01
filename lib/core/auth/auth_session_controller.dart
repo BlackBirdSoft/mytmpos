@@ -316,6 +316,87 @@ class AuthSessionController extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, dynamic>> fetchPosOptions() {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      return api.fetchPosOptions(current, location.id);
+    });
+  }
+
+  Future<Map<String, dynamic>> openPosRegister(double openingAmount) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      return api.openPosRegister(current, location.id, openingAmount);
+    });
+  }
+
+  Future<Map<String, dynamic>> closePosRegister({
+    required double closingAmount,
+    required int totalCardSlips,
+    required int totalCheques,
+    String? closingNote,
+  }) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      return api.closePosRegister(
+        current,
+        location.id,
+        closingAmount: closingAmount,
+        totalCardSlips: totalCardSlips,
+        totalCheques: totalCheques,
+        closingNote: closingNote,
+      );
+    });
+  }
+
+  Future<Map<String, dynamic>> quotePosSale(Map<String, Object?> sale) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      final request = Map<String, Object?>.from(sale)
+        ..['location_id'] = location.id;
+      return api.quotePosSale(current, request);
+    });
+  }
+
+  Future<Map<String, dynamic>> createPosSale(Map<String, Object?> sale) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      final request = Map<String, Object?>.from(sale)
+        ..['location_id'] = location.id;
+      return api.createPosSale(current, request);
+    });
+  }
+
+  Future<Map<String, dynamic>> _authorizedPosRequest(
+    Future<Map<String, dynamic>> Function(AuthSession current) request,
+  ) async {
+    var current = await _ensureFreshSession();
+    try {
+      return await request(current);
+    } on AuthApiException catch (error) {
+      if (error.statusCode != 401) {
+        rethrow;
+      }
+      current = await _refresh(current);
+      return request(current);
+    }
+  }
+
   Future<void> logout() async {
     final current = session;
     Object? remoteError;

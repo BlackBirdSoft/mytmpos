@@ -10,6 +10,7 @@ import '../../../core/localization/app_localizations.dart';
 import '../application/product_catalog_controller.dart';
 import '../data/product_catalog_repository.dart';
 import '../domain/product_catalog_models.dart';
+import 'product_barcode_scanner_screen.dart';
 
 class ProductCatalogScreen extends StatefulWidget {
   const ProductCatalogScreen({
@@ -90,6 +91,36 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _openBarcodeScanner() async {
+    final product = await Navigator.of(context).push<CatalogProduct>(
+      MaterialPageRoute<CatalogProduct>(
+        builder: (_) => ProductBarcodeScannerScreen(onLookup: _lookupBarcode),
+      ),
+    );
+    if (product != null && mounted) {
+      _openProduct(product);
+    }
+  }
+
+  Future<ProductBarcodeLookupResult> _lookupBarcode(String code) async {
+    _searchController.text = code;
+    await _controller.search(
+      value: code,
+      mode: 'barcode',
+      categoryId: null,
+      brandId: null,
+    );
+    for (final product in _controller.products) {
+      if (product.matchesBarcode(code)) {
+        return ProductBarcodeLookupResult.found(product);
+      }
+    }
+    final error = _controller.error;
+    return error == null
+        ? const ProductBarcodeLookupResult.notFound()
+        : ProductBarcodeLookupResult.failed(error);
   }
 
   String _formatAmount(double amount, AuthSession session) {
@@ -183,7 +214,7 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<int?>(
-          key: ValueKey(controller.selectedCategoryId),
+          key: ValueKey('catalog-category-${controller.selectedCategoryId}'),
           initialValue: controller.selectedCategoryId,
           isExpanded: true,
           decoration: InputDecoration(
@@ -210,7 +241,7 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<int?>(
-          key: ValueKey(controller.selectedBrandId),
+          key: ValueKey('catalog-brand-${controller.selectedBrandId}'),
           initialValue: controller.selectedBrandId,
           isExpanded: true,
           decoration: InputDecoration(labelText: strings.text('productBrand')),
@@ -398,6 +429,11 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
       appBar: AppBar(
         title: Text(strings.text('productCatalog')),
         actions: [
+          IconButton(
+            tooltip: strings.text('scannerTitle'),
+            onPressed: _openBarcodeScanner,
+            icon: const Icon(Icons.qr_code_scanner),
+          ),
           IconButton(
             tooltip: strings.text('productRefresh'),
             onPressed: _controller.isSyncing

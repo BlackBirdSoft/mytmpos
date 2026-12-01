@@ -9,6 +9,8 @@ import '../../auth/presentation/authenticated_home_screen.dart';
 import '../../company/presentation/company_screen.dart';
 import '../../products/data/product_catalog_repository.dart';
 import '../../products/presentation/product_catalog_screen.dart';
+import '../../pos/data/pos_local_repository.dart';
+import '../../pos/presentation/pos_screen.dart';
 import '../application/dashboard_controller.dart';
 import '../data/pending_sales_repository.dart';
 import '../domain/dashboard_models.dart';
@@ -18,6 +20,7 @@ class DashboardScreen extends StatefulWidget {
     required this.authController,
     required this.pendingSalesRepository,
     required this.productCatalogRepository,
+    required this.posLocalRepository,
     required this.onOpenDiagnostics,
     super.key,
   });
@@ -25,6 +28,7 @@ class DashboardScreen extends StatefulWidget {
   final AuthSessionController authController;
   final PendingSalesRepository pendingSalesRepository;
   final ProductCatalogRepository productCatalogRepository;
+  final PosLocalRepository posLocalRepository;
   final VoidCallback onOpenDiagnostics;
 
   @override
@@ -80,6 +84,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _openPos() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PosScreen(
+          authController: widget.authController,
+          pendingSalesRepository: widget.pendingSalesRepository,
+          productCatalogRepository: widget.productCatalogRepository,
+          posLocalRepository: widget.posLocalRepository,
+        ),
+      ),
+    );
+    if (mounted) {
+      await _dashboardController.load();
+    }
   }
 
   String _formatAmount(double amount, AuthSession session) {
@@ -540,6 +560,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       appBar: AppBar(
         title: Text(strings.text('dashboardTitle')),
         actions: [
+          IconButton(
+            tooltip: 'Point de vente',
+            onPressed: location == null ? null : _openPos,
+            icon: const Icon(Icons.point_of_sale),
+          ),
           IconButton(
             tooltip: strings.text('productCatalog'),
             onPressed: location == null ? null : _openProductCatalog,

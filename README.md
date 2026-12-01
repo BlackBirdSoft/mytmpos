@@ -6,6 +6,13 @@ Consulte [la documentation du Module 1](docs/MODULE_1_INSTALLATION.md) pour
 configurer l’adresse TicketMarchand, les préférences régionales, les diagnostics
 et la réinitialisation locale.
 
+Consulte [la documentation du Module 6](docs/MODULE_6_SCANNER.md) pour
+l’utilisation du scanner caméra, la recherche par code et les lecteurs
+Bluetooth compatibles.
+
+Consulte [la documentation du Module 7](docs/MODULE_7_POS.md) pour utiliser le
+point de vente, synchroniser les ventes en attente et préparer le backend.
+
 ## Compilation Android par GitHub Actions
 
 Le workflow `Android Debug APK` se lance à chaque push sur `main`, pour chaque

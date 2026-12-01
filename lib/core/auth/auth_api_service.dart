@@ -175,6 +175,78 @@ class AuthApiService {
     );
   }
 
+  Future<Map<String, dynamic>> fetchPosOptions(
+    AuthSession session,
+    int locationId,
+  ) {
+    return _request(
+      'GET',
+      'pos/options',
+      accessToken: session.accessToken,
+      query: {'location_id': '$locationId'},
+    );
+  }
+
+  Future<Map<String, dynamic>> openPosRegister(
+    AuthSession session,
+    int locationId,
+    double openingAmount,
+  ) {
+    return _request(
+      'POST',
+      'pos/register/open',
+      accessToken: session.accessToken,
+      body: {'location_id': locationId, 'opening_amount': openingAmount},
+    );
+  }
+
+  Future<Map<String, dynamic>> closePosRegister(
+    AuthSession session,
+    int locationId, {
+    required double closingAmount,
+    required int totalCardSlips,
+    required int totalCheques,
+    String? closingNote,
+  }) {
+    return _request(
+      'POST',
+      'pos/register/close',
+      accessToken: session.accessToken,
+      body: {
+        'location_id': locationId,
+        'closing_amount': closingAmount,
+        'total_card_slips': totalCardSlips,
+        'total_cheques': totalCheques,
+        if (closingNote != null && closingNote.trim().isNotEmpty)
+          'closing_note': closingNote.trim(),
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> quotePosSale(
+    AuthSession session,
+    Map<String, Object?> sale,
+  ) {
+    return _request(
+      'POST',
+      'pos/quote',
+      accessToken: session.accessToken,
+      body: sale,
+    );
+  }
+
+  Future<Map<String, dynamic>> createPosSale(
+    AuthSession session,
+    Map<String, Object?> sale,
+  ) {
+    return _request(
+      'POST',
+      'pos/sales',
+      accessToken: session.accessToken,
+      body: sale,
+    );
+  }
+
   Future<void> logout(AuthSession session) async {
     await _request(
       'POST',

@@ -24,6 +24,16 @@ void main() {
     expect(page.syncToken, generatedAt.toIso8601String());
   });
 
+  test('matches scanned codes by exact product or variation SKU', () {
+    final product = ProductCatalogPage.fromJson(_catalogJson(generatedAt))
+        .products
+        .single;
+
+    expect(product.matchesBarcode('CAF'), isTrue);
+    expect(product.matchesBarcode('CAF-001'), isTrue);
+    expect(product.matchesBarcode('CAF-00'), isFalse);
+  });
+
   test(
     'catalog and favorites are scoped to the signed-in user and location',
     () async {

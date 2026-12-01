@@ -16,6 +16,7 @@ class PendingSaleRecord {
     required this.productUnits,
     required this.currencyCode,
     required this.payload,
+    this.syncError,
   });
 
   final String id;
@@ -27,6 +28,7 @@ class PendingSaleRecord {
   final double productUnits;
   final String currencyCode;
   final Map<String, Object?> payload;
+  final String? syncError;
 
   factory PendingSaleRecord.fromJson(Map<String, dynamic> json) {
     final payload = json['payload'];
@@ -43,6 +45,9 @@ class PendingSaleRecord {
       productUnits: _requiredNumber(json, 'product_units'),
       currencyCode: _requiredString(json, 'currency_code'),
       payload: Map<String, Object?>.from(payload),
+      syncError: json['sync_error'] is String
+          ? json['sync_error'] as String
+          : null,
     );
   }
 
@@ -56,6 +61,7 @@ class PendingSaleRecord {
     'product_units': productUnits,
     'currency_code': currencyCode,
     'payload': payload,
+    'sync_error': syncError,
   };
 }
 
@@ -137,6 +143,17 @@ class PendingSalesRepository implements LocalBusinessDataResetCoordinator {
     final key = '$_pendingSalePrefix${sale.id}';
     if (await storage.read(key) != null) {
       throw StateError('A pending sale with this identifier already exists.');
+    }
+    await storage.write(key, jsonEncode(sale.toJson()));
+  }
+
+  Future<void> update(PendingSaleRecord sale) async {
+    if (sale.id.isEmpty) {
+      throw const FormatException('Pending sale identifier is required.');
+    }
+    final key = '$_pendingSalePrefix${sale.id}';
+    if (await storage.read(key) == null) {
+      throw StateError('The pending sale does not exist.');
     }
     await storage.write(key, jsonEncode(sale.toJson()));
   }
@@ -264,9 +281,10 @@ class PendingSalesRepository implements LocalBusinessDataResetCoordinator {
   Future<void> clearLocalBusinessData() async {
     final all = await storage.readAll();
     for (final key in all.keys.where(
-      (key) =>       key.startsWith(_pendingSalePrefix) ||
-      key.startsWith('mytmpos.catalog.') ||
-      key == _dashboardCacheKey,
+      (key) =>
+          key.startsWith(_pendingSalePrefix) ||
+          key.startsWith('mytmpos.catalog.') ||
+          key == _dashboardCacheKey,
     )) {
       await storage.delete(key);
     }

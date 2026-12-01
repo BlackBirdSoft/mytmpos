@@ -10,6 +10,7 @@ import 'core/network/server_diagnostics.dart';
 import 'features/dashboard/presentation/home_screen.dart';
 import 'features/dashboard/data/pending_sales_repository.dart';
 import 'features/products/data/product_catalog_repository.dart';
+import 'features/pos/data/pos_local_repository.dart';
 import 'features/installation/presentation/server_configuration_screen.dart';
 import 'features/auth/presentation/authentication_gate.dart';
 import 'app/theme/app_theme.dart';
@@ -37,11 +38,15 @@ class _MainAppState extends State<MainApp> {
       PendingSalesRepository(storage: _secureStorage);
   late final ProductCatalogRepository _productCatalogRepository =
       ProductCatalogRepository(storage: _secureStorage);
+  late final PosLocalRepository _posLocalRepository = PosLocalRepository(
+    storage: _secureStorage,
+  );
   late final AppSettingsController _controller = AppSettingsController(
     repository: _settingsRepository,
     resetCoordinator: CompositeBusinessDataResetCoordinator([
       _pendingSalesRepository,
       _productCatalogRepository,
+      _posLocalRepository,
     ]),
   );
   late final ServerDiagnosticsService _diagnostics = ServerDiagnosticsService(
@@ -90,6 +95,7 @@ class _MainAppState extends State<MainApp> {
                   diagnostics: _diagnostics,
                   pendingSalesRepository: _pendingSalesRepository,
                   productCatalogRepository: _productCatalogRepository,
+                  posLocalRepository: _posLocalRepository,
                 ),
         );
       },
@@ -103,12 +109,14 @@ class _ApplicationHome extends StatelessWidget {
     required this.diagnostics,
     required this.pendingSalesRepository,
     required this.productCatalogRepository,
+    required this.posLocalRepository,
   });
 
   final AppSettingsController controller;
   final ServerDiagnosticsService diagnostics;
   final PendingSalesRepository pendingSalesRepository;
   final ProductCatalogRepository productCatalogRepository;
+  final PosLocalRepository posLocalRepository;
 
   @override
   Widget build(BuildContext context) {
@@ -134,6 +142,7 @@ class _ApplicationHome extends StatelessWidget {
       diagnostics: diagnostics,
       pendingSalesRepository: pendingSalesRepository,
       productCatalogRepository: productCatalogRepository,
+      posLocalRepository: posLocalRepository,
     );
   }
 }

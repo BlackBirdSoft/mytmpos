@@ -262,6 +262,134 @@ void main() {
     service.close();
   });
 
+  test('quotes and submits POS sales using the authenticated API', () async {
+    final sale = <String, Object?>{
+      'location_id': 9,
+      'items': [
+        {'variation_id': 31, 'quantity': 2},
+      ],
+      'payments': [
+        {'method': 'cash', 'amount': 100},
+      ],
+    };
+    final quote = {
+      'location_id': 9,
+      'customer': {'id': 12, 'name': 'Client'},
+      'items': [
+        {
+          'variation_id': 31,
+          'name': 'Produit',
+          'sku': 'SKU-31',
+          'quantity': 2,
+          'unit_price': 50,
+          'unit_price_inc_tax': 50,
+          'line_discount_type': null,
+          'line_discount_amount': 0,
+          'subtotal_ex_tax': 100,
+          'promotion_id': null,
+          'tax': 0,
+          'total': 100,
+        },
+      ],
+      'totals': {
+        'subtotal': 100,
+        'line_tax': 0,
+        'discount': 0,
+        'tax': 0,
+        'shipping': 0,
+        'additional_charges': 0,
+        'final_total': 100,
+      },
+      'additional_charges': [],
+      'currency': {'code': 'XAF', 'symbol': 'FCFA'},
+      'generated_at': fixedTime.toIso8601String(),
+    };
+    final receipt = {
+      'id': 52,
+      'reference': 'INV-52',
+      'occurred_at': fixedTime.toIso8601String(),
+      'customer': {'id': 12, 'name': 'Client'},
+      'items': quote['items'],
+      'totals': quote['totals'],
+      'paid': 100,
+      'due': 0,
+      'payment_status': 'paid',
+      'payments': [
+        {'method': 'cash', 'amount': 100},
+      ],
+      'currency': quote['currency'],
+    };
+    final transport = _FakeAuthTransport([
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+      ),
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({
+          'data': {
+            'location': {'id': 9, 'name': 'Boutique centre'},
+            'currency': {'code': 'XAF', 'symbol': 'FCFA'},
+            'customers': [],
+            'default_customer_id': null,
+            'taxes': [],
+            'payment_methods': [],
+            'permissions': {
+              'edit_price': false,
+              'edit_discount': false,
+              'close_register': true,
+            },
+            'cash_register': {
+              'status': 'open',
+              'id': 42,
+              'opened_at': fixedTime.toIso8601String(),
+              'requires_single_register': false,
+            },
+            'subscription_active': true,
+          },
+        }),
+      ),
+      ApiHttpResponse(statusCode: 200, body: jsonEncode({'data': quote})),
+      ApiHttpResponse(statusCode: 201, body: jsonEncode({'data': receipt})),
+    ]);
+    final service = AuthApiService(
+      serverUrl: 'https://store.example.com',
+      transport: transport,
+      clock: () => fixedTime,
+    );
+    final session = await service.login(
+      username: 'cashier',
+      password: 'secret',
+      deviceUuid: deviceUuid,
+      deviceName: 'MyTMPOS Android',
+      platform: 'android',
+    );
+
+    final options = await service.fetchPosOptions(session, 9);
+    final quotedSale = await service.quotePosSale(session, sale);
+    final submittedSale = await service.createPosSale(session, {
+      ...sale,
+      'request_uuid': 'fc3c4a22-74f9-4c4a-a9c2-7a808a310e82',
+      'expected_total': 100,
+    });
+
+    expect(options['location']['id'], 9);
+    expect(transport.requests[1].method, 'GET');
+    expect(transport.requests[1].uri.path, '/api/mytmpos/pos/options');
+    expect(transport.requests[1].uri.queryParameters['location_id'], '9');
+    expect(quotedSale['totals']['final_total'], 100);
+    expect(transport.requests[2].method, 'POST');
+    expect(transport.requests[2].uri.path, '/api/mytmpos/pos/quote');
+    expect(jsonDecode(transport.requests[2].body!)['items'][0]['quantity'], 2);
+    expect(submittedSale['reference'], 'INV-52');
+    expect(transport.requests[3].uri.path, '/api/mytmpos/pos/sales');
+    expect(
+      transport.requests[3].headers['authorization'],
+      'Bearer ${session.accessToken}',
+    );
+    service.close();
+  });
+
   test(
     'rotates a session while preserving the original device identity',
     () async {
@@ -308,6 +436,60 @@ void main() {
       service.close();
     },
   );
+
+  test('opens and closes the authorized POS cash register', () async {
+    final transport = _FakeAuthTransport([
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+      ),
+      ApiHttpResponse(
+        statusCode: 201,
+        body: jsonEncode({
+          'data': {'id': 42, 'status': 'open', 'location_id': 9},
+        }),
+      ),
+      ApiHttpResponse(
+        statusCode: 200,
+        body: jsonEncode({
+          'data': {'id': 42, 'status': 'closed', 'location_id': 9},
+        }),
+      ),
+    ]);
+    final service = AuthApiService(
+      serverUrl: 'https://store.example.com',
+      transport: transport,
+      clock: () => fixedTime,
+    );
+    final session = await service.login(
+      username: 'cashier',
+      password: 'secret',
+      deviceUuid: deviceUuid,
+      deviceName: 'MyTMPOS Android',
+      platform: 'android',
+    );
+
+    await service.openPosRegister(session, 9, 2500);
+    await service.closePosRegister(
+      session,
+      9,
+      closingAmount: 4600,
+      totalCardSlips: 3,
+      totalCheques: 1,
+      closingNote: 'Clôture du jour',
+    );
+
+    expect(transport.requests[1].uri.path, '/api/mytmpos/pos/register/open');
+    expect(jsonDecode(transport.requests[1].body!)['opening_amount'], 2500);
+    expect(transport.requests[2].uri.path, '/api/mytmpos/pos/register/close');
+    final closeBody = jsonDecode(transport.requests[2].body!) as Map;
+    expect(closeBody['location_id'], 9);
+    expect(closeBody['closing_amount'], 4600);
+    expect(closeBody['total_card_slips'], 3);
+    expect(closeBody['total_cheques'], 1);
+    expect(closeBody['closing_note'], 'Clôture du jour');
+    service.close();
+  });
 }
 
 Map<String, Object?> _sessionResponse(

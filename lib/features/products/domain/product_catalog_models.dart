@@ -145,6 +145,12 @@ class CatalogProduct {
   final List<CatalogUnit> units;
   final List<CatalogVariation> variations;
 
+  bool matchesBarcode(String code) {
+    final normalizedCode = code.trim();
+    return sku == normalizedCode ||
+        variations.any((variation) => variation.sku == normalizedCode);
+  }
+
   factory CatalogProduct.fromJson(Map<String, dynamic> json) {
     final category = json['category'];
     final subCategory = json['sub_category'];

@@ -61,6 +61,88 @@ void main() {
     expect(await repository.hasUnsynchronizedOperations(), isFalse);
   });
 
+  test(
+    'updates synchronization errors without losing a pending sale',
+    () async {
+      final repository = PendingSalesRepository(
+        storage: _MemorySecretStorage(),
+        clock: () => now,
+      );
+      final sale = _sale('local-1', now);
+      await repository.enqueue(sale);
+
+      await repository.update(
+        PendingSaleRecord(
+          id: sale.id,
+          userId: sale.userId,
+          businessId: sale.businessId,
+          locationId: sale.locationId,
+          createdAt: sale.createdAt,
+          amount: sale.amount,
+          productUnits: sale.productUnits,
+          currencyCode: sale.currencyCode,
+          payload: sale.payload,
+          syncError: 'Le total serveur a changé.',
+        ),
+      );
+
+      final pending = await repository.loadPendingSales();
+      expect(pending.single.syncError, 'Le total serveur a changé.');
+      expect(pending.single.id, sale.id);
+    },
+  );
+
+  test(
+    'preserves the idempotency state of an interrupted submission',
+    () async {
+      final repository = PendingSalesRepository(
+        storage: _MemorySecretStorage(),
+        clock: () => now,
+      );
+      final sale = _sale('local-1', now);
+      final payload = {
+        ...sale.payload,
+        'request_uuid': sale.id,
+        'expected_total': sale.amount,
+        'submission_may_have_completed': false,
+      };
+      await repository.enqueue(
+        PendingSaleRecord(
+          id: sale.id,
+          userId: sale.userId,
+          businessId: sale.businessId,
+          locationId: sale.locationId,
+          createdAt: sale.createdAt,
+          amount: sale.amount,
+          productUnits: sale.productUnits,
+          currencyCode: sale.currencyCode,
+          payload: payload,
+        ),
+      );
+
+      await repository.update(
+        PendingSaleRecord(
+          id: sale.id,
+          userId: sale.userId,
+          businessId: sale.businessId,
+          locationId: sale.locationId,
+          createdAt: sale.createdAt,
+          amount: sale.amount,
+          productUnits: sale.productUnits,
+          currencyCode: sale.currencyCode,
+          payload: {...payload, 'submission_may_have_completed': true},
+          syncError: 'Connexion interrompue.',
+        ),
+      );
+
+      final restored = (await repository.loadPendingSales()).single;
+      expect(restored.id, sale.id);
+      expect(restored.payload['request_uuid'], sale.id);
+      expect(restored.payload['expected_total'], sale.amount);
+      expect(restored.payload['submission_may_have_completed'], isTrue);
+    },
+  );
+
   test('dashboard cache is isolated by user, business, and location', () async {
     final repository = PendingSalesRepository(
       storage: _MemorySecretStorage(),
