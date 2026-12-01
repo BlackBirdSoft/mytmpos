@@ -67,6 +67,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   bool _isSubmitting = false;
   bool _isSyncingPending = false;
   bool _isChangingRegister = false;
+  bool _isChangingCart = false;
   bool _isLoadingSuspendedCarts = true;
   bool _showOnlyFavorites = false;
   int _selectedDestinationIndex = 0;
@@ -348,8 +349,18 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       _showMessage('Attendez la fin de la validation de la vente.');
       return;
     }
-    if (!await _suspendActiveCart() || !mounted) {
+    if (_isChangingCart) {
       return;
+    }
+    setState(() => _isChangingCart = true);
+    try {
+      if (!await _suspendActiveCart() || !mounted) {
+        return;
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isChangingCart = false);
+      }
     }
     if (_currentPendingSales.isNotEmpty) {
       _showMessage(
@@ -626,24 +637,34 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _createSuspendedCart() async {
+    if (_isChangingCart) {
+      return;
+    }
     if (_configuration?.registerOpen != true) {
       _showMessage('Ouvrez une session de caisse avant de créer un panier.');
       return;
     }
-    if (!await _suspendActiveCart() || !mounted) {
-      return;
-    }
-    final now = DateTime.now();
-    setState(() {
-      _activeCartId = _newRequestUuid();
-      _activeCartCreatedAt = now;
-      _activePendingSale = null;
-      _selectedDestinationIndex = 1;
-    });
-    _resetProductSearch();
-    final saved = await _persistActiveDraft();
-    if (saved == null && mounted) {
-      setState(_clearCart);
+    setState(() => _isChangingCart = true);
+    try {
+      if (!await _suspendActiveCart() || !mounted) {
+        return;
+      }
+      final now = DateTime.now();
+      setState(() {
+        _activeCartId = _newRequestUuid();
+        _activeCartCreatedAt = now;
+        _activePendingSale = null;
+        _selectedDestinationIndex = 1;
+      });
+      _resetProductSearch();
+      final saved = await _persistActiveDraft();
+      if (saved == null && mounted) {
+        setState(_clearCart);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isChangingCart = false);
+      }
     }
   }
 
@@ -683,15 +704,18 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openSuspendedCart(SuspendedCartRecord record) async {
+    if (_isChangingCart) {
+      return;
+    }
     if (_configuration?.registerOpen != true) {
       _showMessage('Ouvrez une session de caisse pour continuer une vente.');
       return;
     }
-    if (!await _suspendActiveCart() || !mounted) {
-      return;
-    }
-
+    setState(() => _isChangingCart = true);
     try {
+      if (!await _suspendActiveCart() || !mounted) {
+        return;
+      }
       final session = _session;
       final locationId = _locationId;
       final records = await widget.pendingSalesRepository.loadPendingSales();
@@ -834,15 +858,6 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         );
       }
 
-      for (final line in _cart) {
-        line.dispose();
-      }
-      for (final payment in _payments) {
-        payment.dispose();
-      }
-      for (final charge in _additionalCharges) {
-        charge.dispose();
-      }
       final customerId = sale['customer_id'];
       final discountType = sale['discount_type'];
       final discountAmount = sale['discount_amount'];
@@ -861,6 +876,9 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
           notes is! String) {
         throw const FormatException('Les paramètres du panier sont invalides.');
       }
+      final previousCart = _cart;
+      final previousPayments = _payments;
+      final previousCharges = _additionalCharges;
       setState(() {
         _cart = lines;
         _payments = payments;
@@ -877,12 +895,21 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         _suspendedCarts.removeWhere((cart) => cart.id == record.id);
         _selectedDestinationIndex = 2;
       });
+      _disposeCartControllersAfterFrame(
+        previousCart,
+        previousPayments,
+        previousCharges,
+      );
       _resetProductSearch();
       _changedCart();
     } on FormatException catch (error) {
       _showMessage(error.message);
     } on AuthSessionStorageException catch (error) {
       _showMessage(error.message);
+    } finally {
+      if (mounted) {
+        setState(() => _isChangingCart = false);
+      }
     }
   }
 
@@ -916,6 +943,9 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openScanner() async {
+    if (_isChangingCart) {
+      return;
+    }
     if (_activeCartId == null) {
       await _createSuspendedCart();
       if (!mounted || _activeCartId == null) {
@@ -951,6 +981,9 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _chooseProduct(CatalogProduct product) async {
+    if (_isChangingCart) {
+      return;
+    }
     if (_activeCartId == null) {
       _showMessage('Créez ou ouvrez un panier avant d’ajouter un produit.');
       return;
@@ -2186,9 +2219,9 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   }
 
   void _clearCart() {
-    for (final line in _cart) {
-      line.dispose();
-    }
+    final previousCart = _cart;
+    final previousPayments = _payments;
+    final previousCharges = _additionalCharges;
     _cart = [];
     _activeCartId = null;
     _activeCartCreatedAt = null;
@@ -2200,12 +2233,6 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     _notesController.clear();
     _selectedTaxId = null;
     _discountType = 'fixed';
-    for (final payment in _payments) {
-      payment.dispose();
-    }
-    for (final charge in _additionalCharges) {
-      charge.dispose();
-    }
     _payments = [];
     _additionalCharges = [];
     _selectedDestinationIndex = 0;
@@ -2213,6 +2240,29 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     if (configuration != null) {
       _initializePaymentMethods(configuration);
     }
+    _disposeCartControllersAfterFrame(
+      previousCart,
+      previousPayments,
+      previousCharges,
+    );
+  }
+
+  void _disposeCartControllersAfterFrame(
+    List<_CartLine> cart,
+    List<_PaymentLine> payments,
+    List<_AdditionalChargeLine> charges,
+  ) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final line in cart) {
+        line.dispose();
+      }
+      for (final payment in payments) {
+        payment.dispose();
+      }
+      for (final charge in charges) {
+        charge.dispose();
+      }
+    });
   }
 
   String _newRequestUuid() {
@@ -2289,9 +2339,15 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                   )
                 : const Icon(Icons.sync),
           ),
+          if (registerOpen)
+            IconButton(
+              tooltip: 'Créer un nouveau panier',
+              onPressed: _isChangingCart ? null : _createSuspendedCart,
+              icon: const Icon(Icons.add_shopping_cart),
+            ),
           IconButton(
             tooltip: 'Scanner un code-barres',
-            onPressed: _openScanner,
+            onPressed: _isChangingCart ? null : _openScanner,
             icon: const Icon(Icons.qr_code_scanner),
           ),
           if (_currentPendingSales.isNotEmpty)
@@ -2386,7 +2442,12 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
-                Expanded(child: _selectedDestination()),
+                Expanded(
+                  child: KeyedSubtree(
+                    key: ValueKey(_selectedDestinationIndex),
+                    child: _selectedDestination(),
+                  ),
+                ),
                 if (_activeCartId != null)
                   SafeArea(
                     top: false,
@@ -2475,11 +2536,21 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   };
 
   Future<void> _selectDestination(int index) async {
+    if (_isChangingCart) {
+      return;
+    }
     if (index == _selectedDestinationIndex) {
       return;
     }
     if (index == 0 && _activeCartId != null) {
-      await _suspendActiveCart();
+      setState(() => _isChangingCart = true);
+      try {
+        await _suspendActiveCart();
+      } finally {
+        if (mounted) {
+          setState(() => _isChangingCart = false);
+        }
+      }
       return;
     }
     if (index != 0 && _activeCartId == null) {
@@ -2604,7 +2675,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
               ),
             ),
             FilledButton.icon(
-              onPressed: _createSuspendedCart,
+              onPressed: _isChangingCart ? null : _createSuspendedCart,
               icon: const Icon(Icons.add),
               label: const Text('Nouveau panier'),
             ),
@@ -2651,10 +2722,14 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                         '${_formatQuantity(cart.productUnits)} article(s) · '
                         '${_formatAmount(cart.estimatedTotal)} · $date',
                       ),
-                      onTap: () => _openSuspendedCart(cart),
+                      onTap: _isChangingCart
+                          ? null
+                          : () => _openSuspendedCart(cart),
                       trailing: IconButton(
                         tooltip: 'Supprimer le panier',
-                        onPressed: () => _deleteSuspendedCart(cart),
+                        onPressed: _isChangingCart
+                            ? null
+                            : () => _deleteSuspendedCart(cart),
                         icon: const Icon(Icons.delete_outline),
                       ),
                     ),
