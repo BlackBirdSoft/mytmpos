@@ -37,6 +37,7 @@ class ProductCatalogController extends ChangeNotifier {
   int? selectedCategoryId;
   int? selectedBrandId;
   int _currentPage = 1;
+  int _searchRevision = 0;
 
   bool get hasFilters =>
       searchTerm.isNotEmpty ||
@@ -76,6 +77,9 @@ class ProductCatalogController extends ChangeNotifier {
   }
 
   Future<void> synchronize() async {
+    if (isSyncing) {
+      return;
+    }
     final session = authController.session;
     final location = authController.selectedWorkLocation;
     if (session == null || location == null) {
@@ -185,15 +189,28 @@ class ProductCatalogController extends ChangeNotifier {
     int? categoryId,
     int? brandId,
   }) async {
+    final revision = ++_searchRevision;
     searchTerm = (value ?? searchTerm).trim();
     searchBy = mode ?? searchBy;
     selectedCategoryId = categoryId;
     selectedBrandId = brandId;
     _currentPage = 1;
+    isLoadingMore = false;
 
     if (!hasFilters) {
+      isLoading = false;
       products = _cachedProducts;
       hasMore = false;
+      notifyListeners();
+      return;
+    }
+
+    final session = authController.session;
+    final location = authController.selectedWorkLocation;
+    if (session == null || location == null) {
+      isLoading = false;
+      error = 'Aucun emplacement de travail n’est sélectionné.';
+      products = const [];
       notifyListeners();
       return;
     }
@@ -202,51 +219,34 @@ class ProductCatalogController extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      final response = await authController.fetchCatalog(
+      final page = await repository.searchCatalog(
+        session,
+        location.id,
         search: searchTerm,
         searchBy: searchBy,
         categoryId: selectedCategoryId,
         brandId: selectedBrandId,
         page: 1,
-        perPage: 30,
+        perPage: 40,
       );
-      final page = ProductCatalogPage.fromJson(response);
-      products = page.products.where((product) => product.isActive).toList();
+      if (revision != _searchRevision) {
+        return;
+      }
+      products = page.products;
       hasMore = page.hasMore;
       _currentPage = page.page;
-      filters = page.filters;
-      promotions = page.promotions;
-      recentlySold = page.recentlySold;
-    } on AuthNetworkException catch (exception) {
-      error = exception.message;
-      products = _filterCachedProducts();
-      hasMore = false;
-    } on AuthTransportException catch (exception) {
-      error = exception.message;
-      products = _filterCachedProducts();
-      hasMore = false;
-    } on AuthApiException catch (exception) {
-      error = exception.message;
-      if (exception.statusCode >= 500) {
-        products = _filterCachedProducts();
-      } else {
-        products = const [];
+    } on ProductCatalogStorageException catch (exception) {
+      if (revision != _searchRevision) {
+        return;
       }
-      hasMore = false;
-    } on AuthProtocolException catch (exception) {
-      error = exception.message;
+      localError = exception.message;
       products = const [];
       hasMore = false;
-    } on AuthSessionStorageException catch (exception) {
-      localError = exception.message;
-      products = _filterCachedProducts();
-      hasMore = false;
-    } on FormatException catch (exception) {
-      error = exception.message;
-      hasMore = false;
     } finally {
-      isLoading = false;
-      notifyListeners();
+      if (revision == _searchRevision) {
+        isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -254,47 +254,46 @@ class ProductCatalogController extends ChangeNotifier {
     if (!hasMore || isLoadingMore || isLoading) {
       return;
     }
+    final revision = _searchRevision;
     isLoadingMore = true;
     notifyListeners();
     try {
-      final response = await authController.fetchCatalog(
+      final session = authController.session;
+      final location = authController.selectedWorkLocation;
+      if (session == null || location == null) {
+        return;
+      }
+      final page = await repository.searchCatalog(
+        session,
+        location.id,
         search: searchTerm,
         searchBy: searchBy,
         categoryId: selectedCategoryId,
         brandId: selectedBrandId,
         page: _currentPage + 1,
-        perPage: 30,
+        perPage: 40,
       );
-      final page = ProductCatalogPage.fromJson(response);
+      if (revision != _searchRevision) {
+        return;
+      }
       final combined = <int, CatalogProduct>{
         for (final product in products) product.id: product,
-        for (final product in page.products)
-          if (product.isActive) product.id: product,
+        for (final product in page.products) product.id: product,
       };
       products = combined.values.toList();
       hasMore = page.hasMore;
       _currentPage = page.page;
-    } on AuthNetworkException catch (exception) {
-      error = exception.message;
-      hasMore = false;
-    } on AuthTransportException catch (exception) {
-      error = exception.message;
-      hasMore = false;
-    } on AuthApiException catch (exception) {
-      error = exception.message;
-      hasMore = false;
-    } on AuthProtocolException catch (exception) {
-      error = exception.message;
-      hasMore = false;
-    } on AuthSessionStorageException catch (exception) {
+    } on ProductCatalogStorageException catch (exception) {
+      if (revision != _searchRevision) {
+        return;
+      }
       localError = exception.message;
       hasMore = false;
-    } on FormatException catch (exception) {
-      error = exception.message;
-      hasMore = false;
     } finally {
-      isLoadingMore = false;
-      notifyListeners();
+      if (revision == _searchRevision) {
+        isLoadingMore = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -343,51 +342,23 @@ class ProductCatalogController extends ChangeNotifier {
       filters = cached.filters;
       promotions = cached.promotions;
       recentlySold = cached.recentlySold;
-      products = _filterCachedProducts();
+      final localPage = await repository.searchCatalog(
+        session,
+        location.id,
+        search: searchTerm,
+        searchBy: searchBy,
+        categoryId: selectedCategoryId,
+        brandId: selectedBrandId,
+        page: 1,
+      );
+      products = localPage.products;
+      hasMore = localPage.hasMore;
+      _currentPage = localPage.page;
     } on ProductCatalogStorageException catch (exception) {
       localError ??= exception.message;
     } on AuthSessionStorageException catch (exception) {
       localError ??= exception.message;
     }
-  }
-
-  List<CatalogProduct> _filterCachedProducts() {
-    final normalized = searchTerm.toLowerCase();
-    return _cachedProducts
-        .where((product) {
-          if (selectedCategoryId != null &&
-              product.category?.id != selectedCategoryId &&
-              product.subCategory?.id != selectedCategoryId) {
-            return false;
-          }
-          if (selectedBrandId != null && product.brand?.id != selectedBrandId) {
-            return false;
-          }
-          if (normalized.isEmpty) {
-            return true;
-          }
-          final matchesName = product.name.toLowerCase().contains(normalized);
-          final matchesSku =
-              product.sku?.toLowerCase().contains(normalized) == true ||
-              product.variations.any(
-                (variation) =>
-                    variation.sku?.toLowerCase().contains(normalized) == true,
-              );
-          if (searchBy == 'name') {
-            return matchesName;
-          }
-          if (searchBy == 'sku') {
-            return matchesSku;
-          }
-          if (searchBy == 'barcode') {
-            return product.sku == searchTerm ||
-                product.variations.any(
-                  (variation) => variation.sku == searchTerm,
-                );
-          }
-          return matchesName || matchesSku;
-        })
-        .toList(growable: false);
   }
 
   Future<void> _applyCurrentFilters() async {

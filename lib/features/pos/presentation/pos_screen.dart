@@ -35,7 +35,7 @@ class PosScreen extends StatefulWidget {
 }
 
 class _PosScreenState extends State<PosScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final TabController _tabController = TabController(
     length: 2,
     vsync: this,
@@ -52,7 +52,6 @@ class _PosScreenState extends State<PosScreen>
   final _notesController = TextEditingController();
   final _random = Random.secure();
   Timer? _searchDebounce;
-  Timer? _quoteDebounce;
   late final StreamSubscription<List<ConnectivityResult>>
   _connectivitySubscription;
 
@@ -89,6 +88,7 @@ class _PosScreenState extends State<PosScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _catalogController.addListener(_catalogChanged);
     _connectivitySubscription = _connectivity.onConnectivityChanged.listen(
       _onConnectivityChanged,
@@ -104,10 +104,20 @@ class _PosScreenState extends State<PosScreen>
   }
 
   void _onConnectivityChanged(List<ConnectivityResult> results) {
+    if (results.any((result) => result != ConnectivityResult.none)) {
+      unawaited(_catalogController.synchronize());
+    }
     if (results.any((result) => result != ConnectivityResult.none) &&
         _currentPendingSales.isNotEmpty &&
         mounted) {
       unawaited(_syncPendingSales());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_catalogController.synchronize());
     }
   }
 
@@ -120,7 +130,7 @@ class _PosScreenState extends State<PosScreen>
   @override
   void dispose() {
     _searchDebounce?.cancel();
-    _quoteDebounce?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_connectivitySubscription.cancel());
     _catalogController.removeListener(_catalogChanged);
     _tabController.dispose();
@@ -475,7 +485,7 @@ class _PosScreenState extends State<PosScreen>
 
   void _searchLater({String? mode}) {
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+    _searchDebounce = Timer(const Duration(milliseconds: 120), () {
       if (!mounted) {
         return;
       }
@@ -529,94 +539,258 @@ class _PosScreenState extends State<PosScreen>
       return;
     }
 
-    CatalogVariation? variation;
-    if (product.variations.length == 1) {
-      variation = product.variations.first;
-    } else {
-      variation = await showModalBottomSheet<CatalogVariation>(
-        context: context,
-        showDragHandle: true,
-        builder: (context) => SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  product.name,
-                  style: Theme.of(context).textTheme.titleLarge,
+    final quantityController = TextEditingController(text: '1');
+    var selectedVariation = product.variations.first;
+    var selectedLotId = null as int?;
+    var quantity = 1.0;
+    final allowsDecimal =
+        !product.requiresSerialNumber &&
+        product.units.any((unit) => unit.allowDecimal);
+    final selection = await showModalBottomSheet<_ProductSelection>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setModalState) {
+          final selectedLot = selectedVariation.lots
+              .where((lot) => lot.id == selectedLotId)
+              .firstOrNull;
+          final availableQuantity =
+              selectedLot?.availableQuantity ?? selectedVariation.stock;
+          final quantityIsValid =
+              quantity > 0 &&
+              quantity.isFinite &&
+              (allowsDecimal || quantity == quantity.roundToDouble()) &&
+              (availableQuantity == null ||
+                  quantity <= availableQuantity + 0.000001);
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.82,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  8,
+                  20,
+                  MediaQuery.viewInsetsOf(context).bottom + 16,
+                ),
+                child: Column(
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        product.name,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: ListView(
+                        children: [
+                          if (product.description?.isNotEmpty == true)
+                            Text(product.description!),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              if (product.sku?.isNotEmpty == true)
+                                Chip(label: Text('SKU ${product.sku}')),
+                              if (product.brand != null)
+                                Chip(label: Text(product.brand!.name)),
+                              if (product.category != null)
+                                Chip(label: Text(product.category!.name)),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<int>(
+                            initialValue: selectedVariation.id,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Variante',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: [
+                              for (final variation in product.variations)
+                                DropdownMenuItem(
+                                  value: variation.id,
+                                  child: Text(_variationLabel(variation)),
+                                ),
+                            ],
+                            onChanged: (variationId) {
+                              final variation = product.variations
+                                  .where((item) => item.id == variationId)
+                                  .firstOrNull;
+                              if (variation != null) {
+                                setModalState(() {
+                                  selectedVariation = variation;
+                                  selectedLotId = null;
+                                });
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Prix : ${_formatAmount(selectedVariation.price)}'
+                            '${availableQuantity == null ? '' : ' · Disponible : ${_formatQuantity(availableQuantity)}'}',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          if (selectedVariation.components.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Composition : ${selectedVariation.components.map((component) => '${component.productName} × ${_formatQuantity(component.quantity)}').join(', ')}',
+                            ),
+                          ],
+                          if (selectedVariation.lots.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            DropdownButtonFormField<int?>(
+                              initialValue: selectedLotId,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Lot',
+                                border: OutlineInputBorder(),
+                              ),
+                              items: [
+                                const DropdownMenuItem<int?>(
+                                  value: null,
+                                  child: Text('Affectation automatique (FIFO)'),
+                                ),
+                                for (final lot in selectedVariation.lots)
+                                  DropdownMenuItem<int?>(
+                                    value: lot.id,
+                                    child: Text(
+                                      '${lot.lotNumber ?? 'Lot #${lot.id}'} · Disponible ${_formatQuantity(lot.availableQuantity)}'
+                                      '${lot.expiresAt == null ? '' : ' · Expire ${lot.expiresAt}'}',
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (lotId) =>
+                                  setModalState(() => selectedLotId = lotId),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              const Expanded(child: Text('Quantité')),
+                              IconButton(
+                                tooltip: 'Diminuer',
+                                onPressed: quantity <= 1
+                                    ? null
+                                    : () => setModalState(() {
+                                        quantity = max(
+                                          allowsDecimal ? 0.1 : 1,
+                                          quantity - (allowsDecimal ? 0.1 : 1),
+                                        );
+                                        quantityController.text =
+                                            _formatQuantity(quantity);
+                                      }),
+                                icon: const Icon(Icons.remove_circle_outline),
+                              ),
+                              SizedBox(
+                                width: 84,
+                                child: TextField(
+                                  controller: quantityController,
+                                  textAlign: TextAlign.center,
+                                  keyboardType: TextInputType.numberWithOptions(
+                                    decimal: allowsDecimal,
+                                  ),
+                                  onChanged: (value) => setModalState(
+                                    () => quantity =
+                                        double.tryParse(
+                                          value.replaceAll(',', '.'),
+                                        ) ??
+                                        0,
+                                  ),
+                                  decoration: const InputDecoration(
+                                    isDense: true,
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Augmenter',
+                                onPressed: () => setModalState(() {
+                                  quantity += allowsDecimal ? 0.1 : 1;
+                                  quantityController.text = _formatQuantity(
+                                    quantity,
+                                  );
+                                }),
+                                icon: const Icon(Icons.add_circle_outline),
+                              ),
+                            ],
+                          ),
+                          if (!quantityIsValid)
+                            Text(
+                              'Vérifiez la quantité et le stock disponible.',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('Annuler'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: quantityIsValid
+                                ? () => Navigator.of(context).pop(
+                                    _ProductSelection(
+                                      variation: selectedVariation,
+                                      quantity: quantity,
+                                      lot: selectedLot,
+                                    ),
+                                  )
+                                : null,
+                            icon: const Icon(Icons.add_shopping_cart),
+                            label: const Text('Ajouter au panier'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              for (final option in product.variations)
-                ListTile(
-                  title: Text(_variationLabel(option)),
-                  subtitle: Text(
-                    '${_formatAmount(option.price)}'
-                    '${option.stock == null ? '' : ' · Stock ${option.stock}'}',
-                  ),
-                  onTap: () => Navigator.of(context).pop(option),
-                ),
-            ],
-          ),
-        ),
-      );
+            ),
+          );
+        },
+      ),
+    );
+    quantityController.dispose();
+    if (selection == null || !mounted) {
+      return;
     }
 
-    if (variation == null || !mounted) {
-      return;
-    }
-    final lot = variation.lots.isEmpty ? null : await _chooseLot(variation);
-    if (variation.lots.isNotEmpty && lot == null && !mounted) {
-      return;
-    }
     final existingIndex = _cart.indexWhere(
-      (line) => line.variation.id == variation!.id && line.lot?.id == lot?.id,
+      (line) =>
+          line.variation.id == selection.variation.id &&
+          line.lot?.id == selection.lot?.id,
     );
     setState(() {
       if (existingIndex < 0) {
-        _cart.add(_CartLine(product: product, variation: variation!, lot: lot));
+        _cart.add(
+          _CartLine(
+            product: product,
+            variation: selection.variation,
+            lot: selection.lot,
+            quantity: selection.quantity,
+          ),
+        );
       } else {
-        _cart[existingIndex].quantity += 1;
+        _cart[existingIndex].quantity += selection.quantity;
       }
     });
     _changedCart();
     _showMessage('${product.name} ajouté au panier.');
   }
 
-  Future<CatalogLot?> _chooseLot(CatalogVariation variation) {
-    return showModalBottomSheet<CatalogLot?>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const ListTile(
-              title: Text('Choisir un lot'),
-              subtitle: Text('TicketMarchand peut aussi appliquer son FIFO.'),
-            ),
-            ListTile(
-              title: const Text('Affectation automatique (FIFO)'),
-              leading: const Icon(Icons.auto_mode),
-              onTap: () => Navigator.of(context).pop(null),
-            ),
-            for (final lot in variation.lots)
-              ListTile(
-                title: Text(lot.lotNumber ?? 'Lot #${lot.id}'),
-                subtitle: Text(
-                  'Disponible : ${_formatQuantity(lot.availableQuantity)}'
-                  '${lot.expiresAt == null ? '' : ' · Expire le ${lot.expiresAt}'}',
-                ),
-                onTap: () => Navigator.of(context).pop(lot),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
   void _changedCart() {
-    _quoteDebounce?.cancel();
     _quote = null;
     _quoteError = null;
     if (_cart.isEmpty || _configuration == null) {
@@ -624,11 +798,6 @@ class _PosScreenState extends State<PosScreen>
       return;
     }
     _syncAutomaticPayment(_quote?.total ?? _localEstimate);
-    _quoteDebounce = Timer(const Duration(milliseconds: 350), () {
-      if (mounted) {
-        unawaited(_refreshQuote());
-      }
-    });
     setState(() {});
   }
 
@@ -1852,6 +2021,14 @@ class _PosScreenState extends State<PosScreen>
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
         ),
+      if (_catalogController.localError != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Text(
+            _catalogController.localError!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
       Expanded(
         child: AnimatedBuilder(
           animation: _catalogController,
@@ -1868,38 +2045,86 @@ class _PosScreenState extends State<PosScreen>
             if (_catalogController.isLoading && products.isEmpty) {
               return const Center(child: CircularProgressIndicator());
             }
+            if (_catalogController.isSyncing && products.isEmpty) {
+              return const Center(child: CircularProgressIndicator());
+            }
             if (products.isEmpty) {
               return const Center(child: Text('Aucun produit correspondant.'));
             }
-            return ListView.separated(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
-              itemCount: products.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 4),
-              itemBuilder: (context, index) {
-                final product = products[index];
-                final variation = product.variations.firstOrNull;
-                return Card(
-                  child: ListTile(
-                    leading: const CircleAvatar(
-                      child: Icon(Icons.inventory_2_outlined),
-                    ),
-                    title: Text(product.name),
-                    subtitle: Text(
-                      [
-                        if (product.sku != null) 'SKU ${product.sku}',
-                        if (variation != null) _formatAmount(variation.price),
-                        if (variation?.stock != null)
-                          'Stock ${variation!.stock}',
-                      ].join(' · '),
-                    ),
-                    trailing: IconButton(
-                      onPressed: () => _chooseProduct(product),
-                      icon: const Icon(Icons.add_circle_outline),
-                    ),
-                    onTap: () => _chooseProduct(product),
-                  ),
-                );
+            final screenWidth = MediaQuery.sizeOf(context).width;
+            final columns = screenWidth >= 1000
+                ? 5
+                : screenWidth >= 720
+                ? 4
+                : screenWidth >= 560
+                ? 3
+                : 2;
+            return NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if (notification.metrics.extentAfter < 240 &&
+                    _catalogController.hasMore &&
+                    !_catalogController.isLoadingMore) {
+                  unawaited(_catalogController.loadMore());
+                }
+                return false;
               },
+              child: GridView.builder(
+                padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
+                  mainAxisExtent: 80,
+                ),
+                itemCount: products.length,
+                itemBuilder: (context, index) {
+                  final product = products[index];
+                  final variation = product.variations.firstOrNull;
+                  return Card(
+                    clipBehavior: Clip.antiAlias,
+                    margin: EdgeInsets.zero,
+                    child: InkWell(
+                      onTap: () => _chooseProduct(product),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                product.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelLarge,
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    variation == null
+                                        ? 'Prix indisponible'
+                                        : _formatAmount(variation.price),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                Icon(
+                                  Icons.add_circle_outline,
+                                  size: 20,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
             );
           },
         ),
@@ -2468,6 +2693,18 @@ class _CartLine {
   String get serialNumbersText => serialNumbersController.text;
 
   void dispose() => serialNumbersController.dispose();
+}
+
+class _ProductSelection {
+  const _ProductSelection({
+    required this.variation,
+    required this.quantity,
+    required this.lot,
+  });
+
+  final CatalogVariation variation;
+  final double quantity;
+  final CatalogLot? lot;
 }
 
 class _PaymentLine {

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,9 +6,12 @@ import 'package:mytmpos/core/auth/auth_models.dart';
 import 'package:mytmpos/core/auth/auth_secure_storage.dart';
 import 'package:mytmpos/features/products/data/product_catalog_repository.dart';
 import 'package:mytmpos/features/products/domain/product_catalog_models.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   final generatedAt = DateTime.utc(2026, 11, 30, 14);
+
+  setUpAll(sqfliteFfiInit);
 
   test('parses product variations, stock, lots, promotions and components', () {
     final page = ProductCatalogPage.fromJson(_catalogJson(generatedAt));
@@ -40,12 +44,16 @@ void main() {
       final directory = await Directory.systemTemp.createTemp(
         'mytmpos-catalog-test-',
       );
-      addTearDown(() => directory.delete(recursive: true));
       final storage = _MemorySecretStorage();
       final repository = ProductCatalogRepository(
         storage: storage,
         cacheDirectory: directory,
+        databaseFactory: databaseFactoryFfi,
       );
+      addTearDown(() async {
+        await repository.close();
+        await directory.delete(recursive: true);
+      });
       final page = ProductCatalogPage.fromJson(_catalogJson(generatedAt));
       final session = _session();
 
@@ -64,6 +72,36 @@ void main() {
         (await repository.loadCatalog(session, 9))?.products.single.name,
         'Café',
       );
+      final nameResults = await repository.searchCatalog(
+        session,
+        9,
+        search: 'café',
+        searchBy: 'name',
+        categoryId: null,
+        brandId: null,
+        page: 1,
+      );
+      final skuResults = await repository.searchCatalog(
+        session,
+        9,
+        search: 'CAF-001',
+        searchBy: 'sku',
+        categoryId: null,
+        brandId: null,
+        page: 1,
+      );
+      final barcodeResults = await repository.searchCatalog(
+        session,
+        9,
+        search: 'CAF-001',
+        searchBy: 'barcode',
+        categoryId: null,
+        brandId: null,
+        page: 1,
+      );
+      expect(nameResults.products.single.id, 1);
+      expect(skuResults.products.single.id, 1);
+      expect(barcodeResults.products.single.id, 1);
       expect(await repository.loadCatalog(_session(userId: 18), 9), isNull);
       expect(await repository.loadCatalog(session, 10), isNull);
       expect(await repository.loadFavorites(_session(userId: 18), 9), isEmpty);
@@ -71,18 +109,60 @@ void main() {
     },
   );
 
+  test('migrates the existing JSON cache into SQLite', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'mytmpos-catalog-migration-',
+    );
+    final repository = ProductCatalogRepository(
+      storage: _MemorySecretStorage(),
+      cacheDirectory: directory,
+      databaseFactory: databaseFactoryFfi,
+    );
+    addTearDown(() async {
+      await repository.close();
+      await directory.delete(recursive: true);
+    });
+    final session = _session();
+    final page = ProductCatalogPage.fromJson(_catalogJson(generatedAt));
+    final legacyFile = File(
+      '${directory.path}${Platform.pathSeparator}mytmpos_catalog_cache.json',
+    );
+    await legacyFile.writeAsString(
+      jsonEncode(_legacyCatalogData(session, page)),
+    );
+
+    final migrated = await repository.loadCatalog(session, 9);
+    final searchResults = await repository.searchCatalog(
+      session,
+      9,
+      search: 'CAF-001',
+      searchBy: 'sku',
+      categoryId: null,
+      brandId: null,
+      page: 1,
+    );
+
+    expect(migrated?.products.single.name, 'Café');
+    expect(migrated?.syncToken, page.syncToken);
+    expect(searchResults.products.single.id, 1);
+  });
+
   test(
     'full local reset removes catalog, image cache and scoped favorites',
     () async {
       final directory = await Directory.systemTemp.createTemp(
         'mytmpos-catalog-reset-',
       );
-      addTearDown(() => directory.delete(recursive: true));
       final storage = _MemorySecretStorage();
       final repository = ProductCatalogRepository(
         storage: storage,
         cacheDirectory: directory,
+        databaseFactory: databaseFactoryFfi,
       );
+      addTearDown(() async {
+        await repository.close();
+        await directory.delete(recursive: true);
+      });
       final page = ProductCatalogPage.fromJson(_catalogJson(generatedAt));
       final session = _session();
 
@@ -104,16 +184,40 @@ void main() {
       );
       await image.writeAsBytes([1, 2, 3]);
       await unrelated.writeAsBytes([4, 5, 6]);
+      final legacyFile = File(
+        '${directory.path}${Platform.pathSeparator}mytmpos_catalog_cache.json',
+      );
+      await legacyFile.writeAsString(
+        jsonEncode(_legacyCatalogData(session, page)),
+      );
 
       await repository.clearLocalBusinessData();
 
       expect(await repository.loadCatalog(session, 9), isNull);
+      expect(await legacyFile.exists(), isFalse);
       expect(await storage.read('mytmpos.catalog.favorites.v1'), isNull);
       expect(await image.exists(), isFalse);
       expect(await unrelated.exists(), isTrue);
     },
   );
 }
+
+Map<String, dynamic> _legacyCatalogData(
+  AuthSession session,
+  ProductCatalogPage page,
+) => {
+  'server_url': session.serverUrl,
+  'user_id': session.userId,
+  'business_id': session.businessId,
+  'location_id': 9,
+  'sync_token': page.syncToken,
+  'products': page.products.map((product) => product.toJson()).toList(),
+  'filters': page.filters.toJson(),
+  'promotions': page.promotions.map((promotion) => promotion.toJson()).toList(),
+  'recently_sold': page.recentlySold
+      .map((product) => product.toJson())
+      .toList(),
+};
 
 Map<String, dynamic> _catalogJson(DateTime generatedAt) => {
   'items': [

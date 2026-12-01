@@ -26,7 +26,8 @@ class ProductCatalogScreen extends StatefulWidget {
   State<ProductCatalogScreen> createState() => _ProductCatalogScreenState();
 }
 
-class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
+class _ProductCatalogScreenState extends State<ProductCatalogScreen>
+    with WidgetsBindingObserver {
   late final ProductCatalogController _controller = ProductCatalogController(
     authController: widget.authController,
     repository: widget.repository,
@@ -41,11 +42,20 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_controller.initialize());
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_controller.synchronize());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _searchDebounce?.cancel();
     _searchController.dispose();
     _controller.dispose();
@@ -55,7 +65,7 @@ class _ProductCatalogScreenState extends State<ProductCatalogScreen> {
 
   void _searchLater({String? mode}) {
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+    _searchDebounce = Timer(const Duration(milliseconds: 120), () {
       if (mounted) {
         unawaited(
           _controller.search(
