@@ -10,6 +10,7 @@ import '../../company/presentation/company_screen.dart';
 import '../../products/data/product_catalog_repository.dart';
 import '../../products/presentation/product_catalog_screen.dart';
 import '../../pos/data/pos_local_repository.dart';
+import '../../pos/data/suspended_cart_repository.dart';
 import '../../pos/presentation/pos_screen.dart';
 import '../application/dashboard_controller.dart';
 import '../data/pending_sales_repository.dart';
@@ -21,6 +22,7 @@ class DashboardScreen extends StatefulWidget {
     required this.pendingSalesRepository,
     required this.productCatalogRepository,
     required this.posLocalRepository,
+    required this.suspendedCartRepository,
     required this.onOpenDiagnostics,
     super.key,
   });
@@ -29,6 +31,7 @@ class DashboardScreen extends StatefulWidget {
   final PendingSalesRepository pendingSalesRepository;
   final ProductCatalogRepository productCatalogRepository;
   final PosLocalRepository posLocalRepository;
+  final SuspendedCartRepository suspendedCartRepository;
   final VoidCallback onOpenDiagnostics;
 
   @override
@@ -94,6 +97,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           pendingSalesRepository: widget.pendingSalesRepository,
           productCatalogRepository: widget.productCatalogRepository,
           posLocalRepository: widget.posLocalRepository,
+          suspendedCartRepository: widget.suspendedCartRepository,
         ),
       ),
     );

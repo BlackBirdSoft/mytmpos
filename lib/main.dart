@@ -11,6 +11,7 @@ import 'features/dashboard/presentation/home_screen.dart';
 import 'features/dashboard/data/pending_sales_repository.dart';
 import 'features/products/data/product_catalog_repository.dart';
 import 'features/pos/data/pos_local_repository.dart';
+import 'features/pos/data/suspended_cart_repository.dart';
 import 'features/installation/presentation/server_configuration_screen.dart';
 import 'features/auth/presentation/authentication_gate.dart';
 import 'app/theme/app_theme.dart';
@@ -41,12 +42,15 @@ class _MainAppState extends State<MainApp> {
   late final PosLocalRepository _posLocalRepository = PosLocalRepository(
     storage: _secureStorage,
   );
+  late final SuspendedCartRepository _suspendedCartRepository =
+      SuspendedCartRepository(storage: _secureStorage);
   late final AppSettingsController _controller = AppSettingsController(
     repository: _settingsRepository,
     resetCoordinator: CompositeBusinessDataResetCoordinator([
       _pendingSalesRepository,
       _productCatalogRepository,
       _posLocalRepository,
+      _suspendedCartRepository,
     ]),
   );
   late final ServerDiagnosticsService _diagnostics = ServerDiagnosticsService(
@@ -96,6 +100,7 @@ class _MainAppState extends State<MainApp> {
                   pendingSalesRepository: _pendingSalesRepository,
                   productCatalogRepository: _productCatalogRepository,
                   posLocalRepository: _posLocalRepository,
+                  suspendedCartRepository: _suspendedCartRepository,
                 ),
         );
       },
@@ -110,6 +115,7 @@ class _ApplicationHome extends StatelessWidget {
     required this.pendingSalesRepository,
     required this.productCatalogRepository,
     required this.posLocalRepository,
+    required this.suspendedCartRepository,
   });
 
   final AppSettingsController controller;
@@ -117,6 +123,7 @@ class _ApplicationHome extends StatelessWidget {
   final PendingSalesRepository pendingSalesRepository;
   final ProductCatalogRepository productCatalogRepository;
   final PosLocalRepository posLocalRepository;
+  final SuspendedCartRepository suspendedCartRepository;
 
   @override
   Widget build(BuildContext context) {
@@ -143,6 +150,7 @@ class _ApplicationHome extends StatelessWidget {
       pendingSalesRepository: pendingSalesRepository,
       productCatalogRepository: productCatalogRepository,
       posLocalRepository: posLocalRepository,
+      suspendedCartRepository: suspendedCartRepository,
     );
   }
 }

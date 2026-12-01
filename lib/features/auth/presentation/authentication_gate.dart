@@ -13,6 +13,8 @@ import '../../../features/dashboard/presentation/dashboard_screen.dart';
 import '../../../features/diagnostics/presentation/diagnostics_screen.dart';
 import '../../../features/products/data/product_catalog_repository.dart';
 import '../../../features/pos/data/pos_local_repository.dart';
+import '../../../features/pos/data/suspended_cart_repository.dart';
+import '../../../features/pos/presentation/pos_screen.dart';
 import '../../../features/settings/presentation/settings_screen.dart';
 import 'login_screen.dart';
 import 'pin_screens.dart';
@@ -24,6 +26,7 @@ class AuthenticationGate extends StatefulWidget {
     required this.pendingSalesRepository,
     required this.productCatalogRepository,
     required this.posLocalRepository,
+    required this.suspendedCartRepository,
     super.key,
   });
 
@@ -32,6 +35,7 @@ class AuthenticationGate extends StatefulWidget {
   final PendingSalesRepository pendingSalesRepository;
   final ProductCatalogRepository productCatalogRepository;
   final PosLocalRepository posLocalRepository;
+  final SuspendedCartRepository suspendedCartRepository;
 
   @override
   State<AuthenticationGate> createState() => _AuthenticationGateState();
@@ -134,12 +138,26 @@ class _AuthenticationGateState extends State<AuthenticationGate>
               onLogout: _controller.logout,
             );
           }
-          return DashboardScreen(
+          return PosScreen(
             authController: _controller,
             pendingSalesRepository: widget.pendingSalesRepository,
             productCatalogRepository: widget.productCatalogRepository,
             posLocalRepository: widget.posLocalRepository,
-            onOpenDiagnostics: _openDiagnostics,
+            suspendedCartRepository: widget.suspendedCartRepository,
+            onOpenDashboard: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => DashboardScreen(
+                    authController: _controller,
+                    pendingSalesRepository: widget.pendingSalesRepository,
+                    productCatalogRepository: widget.productCatalogRepository,
+                    posLocalRepository: widget.posLocalRepository,
+                    suspendedCartRepository: widget.suspendedCartRepository,
+                    onOpenDiagnostics: _openDiagnostics,
+                  ),
+                ),
+              );
+            },
           );
         },
       ),
