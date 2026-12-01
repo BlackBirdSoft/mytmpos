@@ -366,7 +366,10 @@ void main() {
     );
 
     final options = await service.fetchPosOptions(session, 9);
-    final quotedSale = await service.quotePosSale(session, sale);
+    final quotedSale = await service.quotePosSale(session, {
+      ...sale,
+      'reserved_transaction_id': 64,
+    });
     final submittedSale = await service.createPosSale(session, {
       ...sale,
       'request_uuid': 'fc3c4a22-74f9-4c4a-a9c2-7a808a310e82',
@@ -381,6 +384,10 @@ void main() {
     expect(transport.requests[2].method, 'POST');
     expect(transport.requests[2].uri.path, '/api/mytmpos/pos/quote');
     expect(jsonDecode(transport.requests[2].body!)['items'][0]['quantity'], 2);
+    expect(
+      jsonDecode(transport.requests[2].body!)['reserved_transaction_id'],
+      64,
+    );
     expect(submittedSale['reference'], 'INV-52');
     expect(transport.requests[3].uri.path, '/api/mytmpos/pos/sales');
     expect(
@@ -433,6 +440,118 @@ void main() {
       expect(refreshed.accessToken, 'b' * 64);
       expect(refreshed.refreshToken, 'c' * 64);
       expect(refreshed.deviceUuid, deviceUuid);
+      service.close();
+    },
+  );
+
+  test(
+    'synchronizes shared POS drafts and finalizes them by server ID',
+    () async {
+      final transaction = {
+        'id': 64,
+        'kind': 'draft',
+        'total': 140,
+        'product_units': 2,
+      };
+      final transport = _FakeAuthTransport([
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': _sessionResponse(fixedTime)}),
+        ),
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({
+            'data': [transaction],
+            'meta': {
+              'current_page': 1,
+              'last_page': 1,
+              'per_page': 100,
+              'total': 1,
+            },
+          }),
+        ),
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': transaction}),
+        ),
+        ApiHttpResponse(
+          statusCode: 201,
+          body: jsonEncode({'data': transaction}),
+        ),
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({'data': transaction}),
+        ),
+        ApiHttpResponse(
+          statusCode: 201,
+          body: jsonEncode({'data': transaction}),
+        ),
+        ApiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({
+            'data': {'id': 64},
+          }),
+        ),
+      ]);
+      final service = AuthApiService(
+        serverUrl: 'https://store.example.com',
+        transport: transport,
+        clock: () => fixedTime,
+      );
+      final session = await service.login(
+        username: 'cashier',
+        password: 'secret',
+        deviceUuid: deviceUuid,
+        deviceName: 'MyTMPOS Android',
+        platform: 'android',
+      );
+      const requestUuid = 'fc3c4a22-74f9-4c4a-a9c2-7a808a310e82';
+      const sale = <String, Object?>{
+        'location_id': 9,
+        'items': [
+          {'variation_id': 31, 'quantity': 2},
+        ],
+      };
+
+      final drafts = await service.fetchPosTransactions(
+        session,
+        locationId: 9,
+        kind: 'draft',
+      );
+      final detail = await service.fetchPosTransaction(session, 64);
+      await service.createPosDraft(session, {
+        ...sale,
+        'kind': 'draft',
+        'request_uuid': requestUuid,
+      });
+      await service.updatePosDraft(session, 64, {...sale, 'kind': 'draft'});
+      await service.finalizePosDraft(session, 64, {
+        ...sale,
+        'request_uuid': requestUuid,
+        'expected_total': 140,
+      });
+      await service.deletePosDraft(session, 64);
+
+      expect(drafts['items'], [transaction]);
+      expect(drafts['meta']['last_page'], 1);
+      expect(detail['id'], 64);
+      expect(transport.requests[1].uri.queryParameters, {
+        'location_id': '9',
+        'kind': 'draft',
+        'page': '1',
+        'per_page': '100',
+      });
+      expect(
+        transport.requests[2].uri.path,
+        '/api/mytmpos/pos/transactions/64',
+      );
+      expect(transport.requests[3].uri.path, '/api/mytmpos/pos/drafts');
+      expect(transport.requests[4].method, 'PUT');
+      expect(
+        transport.requests[5].uri.path,
+        '/api/mytmpos/pos/drafts/64/finalize',
+      );
+      expect(transport.requests[6].method, 'DELETE');
       service.close();
     },
   );

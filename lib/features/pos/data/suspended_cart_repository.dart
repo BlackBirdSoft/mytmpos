@@ -15,6 +15,9 @@ class SuspendedCartRecord {
     required this.productUnits,
     required this.estimatedTotal,
     required this.payload,
+    this.serverTransactionId,
+    this.kind = 'draft',
+    this.needsServerSync = false,
   });
 
   final String id;
@@ -26,18 +29,33 @@ class SuspendedCartRecord {
   final double productUnits;
   final double estimatedTotal;
   final Map<String, Object?> payload;
+  final int? serverTransactionId;
+  final String kind;
+  final bool needsServerSync;
 
   factory SuspendedCartRecord.fromJson(Map<String, dynamic> json) {
     final payload = json['payload'];
     final productUnits = json['product_units'];
     final estimatedTotal = json['estimated_total'];
+    final serverTransactionId = json['server_transaction_id'];
+    final kind = json['kind'] ?? 'draft';
+    final needsServerSync =
+        json['needs_server_sync'] ??
+        (serverTransactionId == null &&
+            productUnits is num &&
+            productUnits > 0);
     if (payload is! Map ||
         productUnits is! num ||
         !productUnits.isFinite ||
         productUnits < 0 ||
         estimatedTotal is! num ||
         !estimatedTotal.isFinite ||
-        estimatedTotal < 0) {
+        estimatedTotal < 0 ||
+        (serverTransactionId != null &&
+            (serverTransactionId is! int || serverTransactionId < 1)) ||
+        kind is! String ||
+        !const {'draft', 'quotation', 'suspended'}.contains(kind) ||
+        needsServerSync is! bool) {
       throw const FormatException(
         'Les données du panier suspendu sont invalides.',
       );
@@ -53,6 +71,9 @@ class SuspendedCartRecord {
       productUnits: productUnits.toDouble(),
       estimatedTotal: estimatedTotal.toDouble(),
       payload: Map<String, Object?>.from(payload),
+      serverTransactionId: serverTransactionId as int?,
+      kind: kind,
+      needsServerSync: needsServerSync,
     );
   }
 
@@ -66,6 +87,9 @@ class SuspendedCartRecord {
     'product_units': productUnits,
     'estimated_total': estimatedTotal,
     'payload': payload,
+    'server_transaction_id': serverTransactionId,
+    'kind': kind,
+    'needs_server_sync': needsServerSync,
   };
 }
 
@@ -79,6 +103,20 @@ class SuspendedCartRepository implements LocalBusinessDataResetCoordinator {
     AuthSession session,
     int locationId,
   ) async {
+    final records = await _loadAll();
+    final scoped = records
+        .where(
+          (record) =>
+              record.userId == session.userId &&
+              record.businessId == session.businessId &&
+              record.locationId == locationId,
+        )
+        .toList();
+    scoped.sort((left, right) => right.updatedAt.compareTo(left.updatedAt));
+    return List.unmodifiable(scoped);
+  }
+
+  Future<List<SuspendedCartRecord>> _loadAll() async {
     final records = <SuspendedCartRecord>[];
     final values = await storage.readAll();
     for (final entry in values.entries.where(
@@ -90,11 +128,7 @@ class SuspendedCartRepository implements LocalBusinessDataResetCoordinator {
           throw const FormatException('Le panier suspendu est invalide.');
         }
         final record = SuspendedCartRecord.fromJson(decoded);
-        if (record.userId == session.userId &&
-            record.businessId == session.businessId &&
-            record.locationId == locationId) {
-          records.add(record);
-        }
+        records.add(record);
       } on FormatException catch (error) {
         throw AuthSessionStorageException(
           'Un panier suspendu ne peut pas être lu.',
@@ -130,7 +164,9 @@ class SuspendedCartRepository implements LocalBusinessDataResetCoordinator {
   }
 
   @override
-  Future<bool> hasUnsynchronizedOperations() async => false;
+  Future<bool> hasUnsynchronizedOperations() async => (await _loadAll()).any(
+    (record) => record.needsServerSync && record.productUnits > 0,
+  );
 
   @override
   Future<void> clearLocalBusinessData() async {

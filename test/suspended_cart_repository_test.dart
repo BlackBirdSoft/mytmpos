@@ -32,6 +32,33 @@ void main() {
     expect(await repository.loadForScope(_session(), 9), isEmpty);
   });
 
+  test('tracks local drafts that still need server synchronization', () async {
+    final repository = SuspendedCartRepository(storage: _MemorySecretStorage());
+    final local = _record();
+    final record = SuspendedCartRecord(
+      id: local.id,
+      userId: local.userId,
+      businessId: local.businessId,
+      locationId: local.locationId,
+      createdAt: local.createdAt,
+      updatedAt: local.updatedAt,
+      productUnits: local.productUnits,
+      estimatedTotal: local.estimatedTotal,
+      payload: local.payload,
+      serverTransactionId: 64,
+      kind: 'quotation',
+      needsServerSync: true,
+    );
+
+    await repository.save(record);
+
+    expect(await repository.hasUnsynchronizedOperations(), isTrue);
+    final loaded = await repository.loadForScope(_session(), 9);
+    expect(loaded.single.serverTransactionId, 64);
+    expect(loaded.single.kind, 'quotation');
+    expect(loaded.single.needsServerSync, isTrue);
+  });
+
   test('local business reset removes suspended carts', () async {
     final storage = _MemorySecretStorage();
     final repository = SuspendedCartRepository(storage: storage);

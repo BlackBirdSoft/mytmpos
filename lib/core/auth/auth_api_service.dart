@@ -247,6 +247,86 @@ class AuthApiService {
     );
   }
 
+  Future<Map<String, dynamic>> fetchPosTransactions(
+    AuthSession session, {
+    required int locationId,
+    required String kind,
+    int page = 1,
+    int perPage = 100,
+  }) {
+    return _request(
+      'GET',
+      'pos/transactions',
+      accessToken: session.accessToken,
+      query: {
+        'location_id': '$locationId',
+        'kind': kind,
+        'page': '$page',
+        'per_page': '$perPage',
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> fetchPosTransaction(
+    AuthSession session,
+    int transactionId,
+  ) {
+    return _request(
+      'GET',
+      'pos/transactions/$transactionId',
+      accessToken: session.accessToken,
+    );
+  }
+
+  Future<Map<String, dynamic>> createPosDraft(
+    AuthSession session,
+    Map<String, Object?> draft,
+  ) {
+    return _request(
+      'POST',
+      'pos/drafts',
+      accessToken: session.accessToken,
+      body: draft,
+    );
+  }
+
+  Future<Map<String, dynamic>> updatePosDraft(
+    AuthSession session,
+    int transactionId,
+    Map<String, Object?> draft,
+  ) {
+    return _request(
+      'PUT',
+      'pos/drafts/$transactionId',
+      accessToken: session.accessToken,
+      body: draft,
+    );
+  }
+
+  Future<Map<String, dynamic>> finalizePosDraft(
+    AuthSession session,
+    int transactionId,
+    Map<String, Object?> sale,
+  ) {
+    return _request(
+      'POST',
+      'pos/drafts/$transactionId/finalize',
+      accessToken: session.accessToken,
+      body: sale,
+    );
+  }
+
+  Future<Map<String, dynamic>> deletePosDraft(
+    AuthSession session,
+    int transactionId,
+  ) {
+    return _request(
+      'DELETE',
+      'pos/drafts/$transactionId',
+      accessToken: session.accessToken,
+    );
+  }
+
   Future<void> logout(AuthSession session) async {
     await _request(
       'POST',
@@ -362,6 +442,13 @@ class AuthApiService {
       return data is Map
           ? Map<String, dynamic>.from(data)
           : <String, dynamic>{};
+    }
+    if (data is List) {
+      final result = <String, dynamic>{'items': data};
+      if (decoded['meta'] is Map) {
+        result['meta'] = Map<String, dynamic>.from(decoded['meta'] as Map);
+      }
+      return result;
     }
     if (data is! Map) {
       throw const AuthProtocolException(

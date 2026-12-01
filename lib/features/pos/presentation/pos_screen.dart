@@ -54,6 +54,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   final _random = Random.secure();
   Timer? _searchDebounce;
   Timer? _draftSaveDebounce;
+  Timer? _serverCartSyncDebounce;
   Future<void> _draftSaveQueue = Future<void>.value();
   late final StreamSubscription<List<ConnectivityResult>>
   _connectivitySubscription;
@@ -69,10 +70,15 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   bool _isChangingRegister = false;
   bool _isChangingCart = false;
   bool _isLoadingSuspendedCarts = true;
+  bool _isSyncingServerCarts = false;
   bool _showOnlyFavorites = false;
+  bool _showRecentlySold = false;
   int _selectedDestinationIndex = 0;
   String? _activeCartId;
   DateTime? _activeCartCreatedAt;
+  int? _activeServerTransactionId;
+  String _activeServerTransactionKind = 'draft';
+  String? _serverCartSyncError;
   String _discountType = 'fixed';
   int? _selectedCustomerId;
   int? _selectedTaxId;
@@ -116,6 +122,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   void _onConnectivityChanged(List<ConnectivityResult> results) {
     if (results.any((result) => result != ConnectivityResult.none)) {
       unawaited(_catalogController.synchronize());
+      unawaited(_syncServerCarts());
     }
     if (results.any((result) => result != ConnectivityResult.none) &&
         _currentPendingSales.isNotEmpty &&
@@ -128,6 +135,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_catalogController.synchronize());
+      unawaited(_syncServerCarts());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _draftSaveDebounce?.cancel();
@@ -145,6 +153,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   void dispose() {
     _searchDebounce?.cancel();
     _draftSaveDebounce?.cancel();
+    _serverCartSyncDebounce?.cancel();
     unawaited(_persistActiveDraft());
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_connectivitySubscription.cancel());
@@ -501,6 +510,9 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _suspendedCarts = records);
       }
+      if (!widget.authController.isOffline) {
+        unawaited(_syncServerCarts());
+      }
     } on AuthSessionStorageException catch (error) {
       if (mounted) {
         _showMessage(error.message);
@@ -509,6 +521,280 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _isLoadingSuspendedCarts = false);
       }
+    }
+  }
+
+  Future<void> _syncServerCarts() async {
+    if (!mounted || widget.authController.isOffline) {
+      return;
+    }
+    if (_isSyncingServerCarts) {
+      _scheduleServerCartSync();
+      return;
+    }
+    final session = widget.authController.session;
+    final location = widget.authController.selectedWorkLocation;
+    if (session == null || location == null) {
+      return;
+    }
+    final connectivity = await _connectivity.checkConnectivity();
+    if (connectivity.every((result) => result == ConnectivityResult.none)) {
+      return;
+    }
+
+    setState(() {
+      _isSyncingServerCarts = true;
+      _serverCartSyncError = null;
+    });
+    try {
+      await _draftSaveQueue;
+      var localRecords = await widget.suspendedCartRepository.loadForScope(
+        session,
+        location.id,
+      );
+      for (final record in localRecords) {
+        if (!record.needsServerSync ||
+            record.productUnits <= 0 ||
+            record.payload['pending_sale_id'] is String) {
+          continue;
+        }
+        final synchronized = await _synchronizeServerCart(record);
+        await widget.suspendedCartRepository.save(synchronized);
+        if (mounted && _activeCartId == record.id) {
+          setState(() {
+            _activeServerTransactionId = synchronized.serverTransactionId;
+            _activeServerTransactionKind = synchronized.kind;
+          });
+        }
+        localRecords = [
+          ...localRecords.where((item) => item.id != record.id),
+          synchronized,
+        ];
+      }
+
+      final remoteRecords = <SuspendedCartRecord>[];
+      for (final kind in const ['draft', 'quotation', 'suspended']) {
+        var page = 1;
+        var lastPage = 1;
+        do {
+          final response = await widget.authController.fetchPosTransactions(
+            kind,
+            page: page,
+            perPage: 100,
+          );
+          final items = response['items'];
+          final meta = response['meta'];
+          if (items is! List || meta is! Map || meta['last_page'] is! int) {
+            throw const AuthProtocolException(
+              'La liste des opérations POS reçue est invalide.',
+            );
+          }
+          lastPage = meta['last_page'] as int;
+          for (final item in items) {
+            if (item is! Map) {
+              throw const AuthProtocolException(
+                'Une opération POS reçue est invalide.',
+              );
+            }
+            final detail = Map<String, dynamic>.from(item);
+            final transactionId = detail['id'];
+            if (transactionId is! int || transactionId < 1) {
+              throw const AuthProtocolException(
+                'Une opération POS reçue ne contient pas d’identifiant.',
+              );
+            }
+            final existing = localRecords
+                .where((record) => record.serverTransactionId == transactionId)
+                .firstOrNull;
+            if (existing?.needsServerSync == true) {
+              remoteRecords.add(existing!);
+              continue;
+            }
+            final record = _serverCartRecord(detail, existing);
+            await widget.suspendedCartRepository.save(record);
+            remoteRecords.add(record);
+          }
+          page++;
+        } while (page <= lastPage);
+      }
+
+      final remoteIds = remoteRecords
+          .map((record) => record.serverTransactionId)
+          .whereType<int>()
+          .toSet();
+      for (final record in localRecords) {
+        final isPendingSale = record.payload['pending_sale_id'] is String;
+        if (record.serverTransactionId != null &&
+            !remoteIds.contains(record.serverTransactionId) &&
+            !isPendingSale &&
+            record.id != _activeCartId) {
+          await widget.suspendedCartRepository.delete(record.id);
+        }
+      }
+      final localOnly = localRecords.where(
+        (record) => record.serverTransactionId == null,
+      );
+      final combined =
+          <String, SuspendedCartRecord>{
+              for (final record in localOnly) record.id: record,
+              for (final record in remoteRecords) record.id: record,
+            }.values.toList()
+            ..sort((left, right) => right.updatedAt.compareTo(left.updatedAt));
+      if (mounted) {
+        setState(() {
+          _suspendedCarts = combined;
+          _serverCartSyncError = null;
+        });
+      }
+    } on AuthNetworkException catch (error) {
+      _setServerCartSyncError(error.message);
+    } on AuthTransportException catch (error) {
+      _setServerCartSyncError(error.message);
+    } on AuthApiException catch (error) {
+      _setServerCartSyncError(error.message);
+    } on AuthProtocolException catch (error) {
+      _setServerCartSyncError(error.message);
+    } on AuthSessionStorageException catch (error) {
+      _setServerCartSyncError(error.message);
+    } on FormatException catch (error) {
+      _setServerCartSyncError(error.message);
+    } finally {
+      if (mounted) {
+        setState(() => _isSyncingServerCarts = false);
+      }
+    }
+  }
+
+  Future<SuspendedCartRecord> _synchronizeServerCart(
+    SuspendedCartRecord record,
+  ) async {
+    final sale = record.payload['sale'];
+    if (sale is! Map) {
+      throw const FormatException(
+        'Le contenu du panier local ne peut pas être synchronisé.',
+      );
+    }
+    final request = Map<String, Object?>.from(sale)..['kind'] = record.kind;
+    final response = record.serverTransactionId == null
+        ? await widget.authController.createPosDraft(
+            request..['request_uuid'] = record.id,
+          )
+        : await widget.authController.updatePosDraft(
+            record.serverTransactionId!,
+            request,
+          );
+    final detail = response['data'];
+    if (detail is! Map || detail['id'] is! int) {
+      throw const AuthProtocolException(
+        'Le serveur n’a pas confirmé la synchronisation du panier.',
+      );
+    }
+    final normalizedDetail = Map<String, dynamic>.from(detail);
+    return _serverCartRecord(
+      normalizedDetail,
+      _copySuspendedCartRecord(
+        record,
+        serverTransactionId: normalizedDetail['id'] as int,
+        kind: normalizedDetail['kind'] is String
+            ? normalizedDetail['kind'] as String
+            : record.kind,
+        needsServerSync: false,
+        payload: {...record.payload, 'server_transaction': normalizedDetail},
+        estimatedTotal: normalizedDetail['total'] is num
+            ? (normalizedDetail['total'] as num).toDouble()
+            : record.estimatedTotal,
+        productUnits: normalizedDetail['product_units'] is num
+            ? (normalizedDetail['product_units'] as num).toDouble()
+            : record.productUnits,
+      ),
+    );
+  }
+
+  SuspendedCartRecord _serverCartRecord(
+    Map<String, dynamic> detail,
+    SuspendedCartRecord? existing,
+  ) {
+    final id = detail['id'];
+    final total = detail['total'];
+    final productUnits = detail['product_units'];
+    final kind = detail['kind'];
+    if (id is! int ||
+        id < 1 ||
+        total is! num ||
+        !total.isFinite ||
+        productUnits is! num ||
+        !productUnits.isFinite ||
+        kind is! String ||
+        !const {'draft', 'quotation', 'suspended'}.contains(kind)) {
+      throw const AuthProtocolException(
+        'Le détail du panier serveur est invalide.',
+      );
+    }
+    final now = DateTime.now();
+    final updatedAtValue = detail['updated_at'];
+    final occurredAtValue = detail['occurred_at'];
+    final updatedAt = updatedAtValue is String
+        ? DateTime.tryParse(updatedAtValue) ?? now
+        : now;
+    final createdAt =
+        existing?.createdAt ??
+        (occurredAtValue is String
+            ? DateTime.tryParse(occurredAtValue) ?? updatedAt
+            : updatedAt);
+    final payload = existing?.needsServerSync == true
+        ? existing!.payload
+        : <String, Object?>{
+            'server_transaction': Map<String, Object?>.from(detail),
+          };
+    return SuspendedCartRecord(
+      id: existing?.id ?? 'server-$id',
+      userId: _session.userId,
+      businessId: _session.businessId,
+      locationId: _locationId,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      productUnits: productUnits.toDouble(),
+      estimatedTotal: total.toDouble(),
+      payload: payload,
+      serverTransactionId: id,
+      kind: kind,
+      needsServerSync: existing?.needsServerSync ?? false,
+    );
+  }
+
+  SuspendedCartRecord _copySuspendedCartRecord(
+    SuspendedCartRecord record, {
+    int? serverTransactionId,
+    String? kind,
+    bool? needsServerSync,
+    double? estimatedTotal,
+    double? productUnits,
+    Map<String, Object?>? payload,
+  }) => SuspendedCartRecord(
+    id: record.id,
+    userId: record.userId,
+    businessId: record.businessId,
+    locationId: record.locationId,
+    createdAt: record.createdAt,
+    updatedAt: DateTime.now(),
+    productUnits: productUnits ?? record.productUnits,
+    estimatedTotal: estimatedTotal ?? record.estimatedTotal,
+    payload: payload ?? record.payload,
+    serverTransactionId: serverTransactionId ?? record.serverTransactionId,
+    kind: kind ?? record.kind,
+    needsServerSync: needsServerSync ?? record.needsServerSync,
+  );
+
+  void _scheduleServerCartSync() {
+    _serverCartSyncDebounce?.cancel();
+    _serverCartSyncDebounce = Timer(const Duration(milliseconds: 900), () {
+      unawaited(_syncServerCarts());
+    });
+  }
+
+  void _setServerCartSyncError(String message) {
+    if (mounted) {
+      setState(() => _serverCartSyncError = message);
     }
   }
 
@@ -546,6 +832,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       return null;
     }
     final now = DateTime.now();
+    final existing = _suspendedCarts.where((cart) => cart.id == id).firstOrNull;
     return SuspendedCartRecord(
       id: id,
       userId: session.userId,
@@ -559,6 +846,10 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       ),
       estimatedTotal: _localEstimate,
       payload: _suspendedCartPayload(),
+      serverTransactionId:
+          _activeServerTransactionId ?? existing?.serverTransactionId,
+      kind: _activeServerTransactionKind,
+      needsServerSync: _activePendingSale == null && _cart.isNotEmpty,
     );
   }
 
@@ -573,6 +864,9 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     _draftSaveQueue = write;
     try {
       await write;
+      if (record.needsServerSync) {
+        _scheduleServerCartSync();
+      }
       return record;
     } on AuthSessionStorageException catch (error) {
       _showMessage(error.message);
@@ -621,6 +915,46 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       return true;
     }
     _draftSaveDebounce?.cancel();
+    if (_cart.isEmpty && _activePendingSale == null) {
+      try {
+        await _draftSaveQueue.catchError((Object _) {});
+        final serverTransactionId = _activeServerTransactionId;
+        if (serverTransactionId != null) {
+          await widget.authController.deletePosDraft(serverTransactionId);
+        }
+        await widget.suspendedCartRepository.delete(activeId);
+      } on AuthNetworkException catch (error) {
+        _showMessage(
+          'Connectez-vous pour supprimer ce brouillon serveur : ${error.message}',
+        );
+        return false;
+      } on AuthTransportException catch (error) {
+        _showMessage(
+          'Connectez-vous pour supprimer ce brouillon serveur : ${error.message}',
+        );
+        return false;
+      } on AuthApiException catch (error) {
+        _showMessage(error.message);
+        return false;
+      } on AuthProtocolException catch (error) {
+        _showMessage(error.message);
+        return false;
+      } on AuthSessionStorageException catch (error) {
+        _showMessage(error.message);
+        return false;
+      } on FormatException catch (error) {
+        _showMessage(error.message);
+        return false;
+      }
+      if (!mounted) {
+        return false;
+      }
+      setState(() {
+        _suspendedCarts.removeWhere((cart) => cart.id == activeId);
+        _clearCart();
+      });
+      return true;
+    }
     final record = await _persistActiveDraft();
     if (record == null || !mounted) {
       return false;
@@ -653,6 +987,8 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       setState(() {
         _activeCartId = _newRequestUuid();
         _activeCartCreatedAt = now;
+        _activeServerTransactionId = null;
+        _activeServerTransactionKind = 'draft';
         _activePendingSale = null;
         _selectedDestinationIndex = 1;
       });
@@ -690,17 +1026,218 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       return;
     }
     try {
+      final serverTransactionId = record.serverTransactionId;
+      if (serverTransactionId != null) {
+        await widget.authController.deletePosDraft(serverTransactionId);
+      }
       await widget.suspendedCartRepository.delete(record.id);
       if (mounted) {
-        setState(
-          () => _suspendedCarts.removeWhere((cart) => cart.id == record.id),
-        );
+        setState(() {
+          _suspendedCarts.removeWhere((cart) => cart.id == record.id);
+          _serverCartSyncError = null;
+        });
       }
+    } on AuthNetworkException catch (error) {
+      _showMessage(
+        'Connectez-vous pour supprimer ce panier serveur : ${error.message}',
+      );
+    } on AuthTransportException catch (error) {
+      _showMessage(
+        'Connectez-vous pour supprimer ce panier serveur : ${error.message}',
+      );
+    } on AuthApiException catch (error) {
+      _showMessage(error.message);
+    } on AuthProtocolException catch (error) {
+      _showMessage(error.message);
     } on AuthSessionStorageException catch (error) {
       _showMessage(error.message);
     } on FormatException catch (error) {
       _showMessage(error.message);
     }
+  }
+
+  Future<SuspendedCartRecord> _hydrateServerCart(
+    SuspendedCartRecord record,
+  ) async {
+    final response = await widget.authController.fetchPosTransaction(
+      record.serverTransactionId!,
+    );
+    final rawDetail = response['data'];
+    if (rawDetail is! Map) {
+      throw const AuthProtocolException(
+        'Le serveur n’a pas retourné le détail de ce panier.',
+      );
+    }
+    final detail = Map<String, dynamic>.from(rawDetail);
+    var catalog = await widget.productCatalogRepository.loadCatalog(
+      _session,
+      _locationId,
+    );
+    if (catalog == null) {
+      await _catalogController.synchronize();
+      catalog = await widget.productCatalogRepository.loadCatalog(
+        _session,
+        _locationId,
+      );
+    }
+    if (catalog == null) {
+      throw const FormatException(
+        'Synchronisez le catalogue avant de reprendre ce panier serveur.',
+      );
+    }
+    final productsByVariation = <int, CatalogProduct>{
+      for (final product in catalog.products)
+        for (final variation in product.variations) variation.id: product,
+    };
+    final rawItems = detail['items'];
+    if (rawItems is! List) {
+      throw const AuthProtocolException(
+        'Les articles du panier serveur sont invalides.',
+      );
+    }
+    final items = <Map<String, Object?>>[];
+    for (final rawItem in rawItems) {
+      if (rawItem is! Map) {
+        throw const AuthProtocolException(
+          'Une ligne du panier serveur est invalide.',
+        );
+      }
+      final item = Map<String, dynamic>.from(rawItem);
+      final variationId = item['variation_id'];
+      final quantity = item['quantity'];
+      final product = variationId is int
+          ? productsByVariation[variationId]
+          : null;
+      if (product == null || quantity is! num || !quantity.isFinite) {
+        throw const FormatException(
+          'Un produit de ce panier n’est plus disponible dans le catalogue local.',
+        );
+      }
+      final variation = product.variations.firstWhere(
+        (candidate) => candidate.id == variationId,
+      );
+      final lotId = item['lot_no_line_id'];
+      final lot = lotId == null
+          ? null
+          : variation.lots
+                .where((candidate) => candidate.id == lotId)
+                .firstOrNull;
+      if (lotId != null && lot == null) {
+        throw const FormatException(
+          'Un lot du panier serveur n’est plus disponible dans le catalogue.',
+        );
+      }
+      final serialNumbers = item['serial_numbers'] ?? const [];
+      if (serialNumbers is! List ||
+          !serialNumbers.every((serial) => serial is String)) {
+        throw const AuthProtocolException(
+          'Les numéros de série du panier serveur sont invalides.',
+        );
+      }
+      final discountType = item['line_discount_type'];
+      final discountAmount = item['line_discount_amount'];
+      items.add({
+        'product': product.toJson(),
+        'variation_id': variationId,
+        'lot': lot?.toJson(),
+        'quantity': quantity,
+        'serial_numbers': serialNumbers,
+        'price_override': null,
+        'discount_type': discountType is String ? discountType : 'fixed',
+        'discount_amount': discountAmount is num ? discountAmount : 0,
+      });
+    }
+    final totals = detail['totals'];
+    final customer = detail['customer'];
+    final payments = detail['payments'];
+    final charges = detail['additional_charges'];
+    if (totals is! Map ||
+        customer is! Map ||
+        payments is! List ||
+        charges is! List) {
+      throw const AuthProtocolException(
+        'Les paramètres du panier serveur sont incomplets.',
+      );
+    }
+    final customerId = customer['id'];
+    final discountAmount = detail['discount_amount'];
+    final taxRateId = detail['tax_rate_id'];
+    final shipping = detail['shipping_charges'];
+    final notes = detail['notes'];
+    if ((customerId != null && customerId is! int) ||
+        discountAmount is! num ||
+        taxRateId != null && taxRateId is! int ||
+        shipping is! num ||
+        notes is! String) {
+      throw const AuthProtocolException(
+        'Les totaux ou le client du panier serveur sont invalides.',
+      );
+    }
+    final sale = <String, Object?>{
+      if (customerId is int) 'customer_id': customerId,
+      'items': items
+          .map((item) {
+            final itemLot = item['lot'];
+            return {
+              'variation_id': item['variation_id'],
+              'quantity': item['quantity'],
+              if (itemLot is Map)
+                'lot_no_line_id': Map<String, dynamic>.from(itemLot)['id'],
+              if ((item['serial_numbers'] as List).isNotEmpty)
+                'serial_numbers': item['serial_numbers'],
+              if ((item['discount_amount'] as num) > 0) ...{
+                'line_discount_type': item['discount_type'],
+                'line_discount_amount': item['discount_amount'],
+              },
+            };
+          })
+          .toList(growable: false),
+      'discount_type': detail['discount_type'] is String
+          ? detail['discount_type']
+          : 'fixed',
+      'discount_amount': discountAmount,
+      if (taxRateId is int) 'tax_rate_id': taxRateId,
+      'shipping_charges': shipping,
+      'additional_charges': charges,
+      'notes': notes,
+      'payments': payments,
+    };
+    final now = DateTime.now();
+    final updatedAtValue = detail['updated_at'];
+    final updatedAt = updatedAtValue is String
+        ? DateTime.tryParse(updatedAtValue) ?? now
+        : now;
+    final total = totals['final_total'];
+    if (total is! num || !total.isFinite) {
+      throw const AuthProtocolException(
+        'Le total du panier serveur est invalide.',
+      );
+    }
+    final hydrated = SuspendedCartRecord(
+      id: record.id,
+      userId: record.userId,
+      businessId: record.businessId,
+      locationId: record.locationId,
+      createdAt: record.createdAt,
+      updatedAt: updatedAt,
+      productUnits: items.fold<double>(
+        0,
+        (sum, item) => sum + (item['quantity'] as num).toDouble(),
+      ),
+      estimatedTotal: total.toDouble(),
+      payload: {
+        'items': items,
+        'sale': sale,
+        'payment_auto_amounts': List<bool>.filled(payments.length, false),
+        'server_transaction': detail,
+      },
+      serverTransactionId: record.serverTransactionId,
+      kind: record.kind,
+      needsServerSync: false,
+    );
+    await widget.suspendedCartRepository.save(hydrated);
+
+    return hydrated;
   }
 
   Future<void> _openSuspendedCart(SuspendedCartRecord record) async {
@@ -716,10 +1253,13 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       if (!await _suspendActiveCart() || !mounted) {
         return;
       }
+      final cartRecord = record.serverTransactionId == null
+          ? record
+          : await _hydrateServerCart(record);
       final session = _session;
       final locationId = _locationId;
       final records = await widget.pendingSalesRepository.loadPendingSales();
-      final pendingId = record.payload['pending_sale_id'];
+      final pendingId = cartRecord.payload['pending_sale_id'];
       final pendingSale = pendingId is String
           ? records
                 .where(
@@ -738,8 +1278,8 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         return;
       }
 
-      final rawItems = record.payload['items'];
-      final rawSale = record.payload['sale'];
+      final rawItems = cartRecord.payload['items'];
+      final rawSale = cartRecord.payload['sale'];
       if (rawItems is! List || rawSale is! Map) {
         throw const FormatException('Le contenu du panier est invalide.');
       }
@@ -889,10 +1429,12 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         _selectedTaxId = taxId as int?;
         _shippingController.text = '$shipping';
         _notesController.text = notes;
-        _activeCartId = record.id;
-        _activeCartCreatedAt = record.createdAt;
+        _activeCartId = cartRecord.id;
+        _activeCartCreatedAt = cartRecord.createdAt;
+        _activeServerTransactionId = cartRecord.serverTransactionId;
+        _activeServerTransactionKind = cartRecord.kind;
         _activePendingSale = pendingSale;
-        _suspendedCarts.removeWhere((cart) => cart.id == record.id);
+        _suspendedCarts.removeWhere((cart) => cart.id == cartRecord.id);
         _selectedDestinationIndex = 2;
       });
       _disposeCartControllersAfterFrame(
@@ -923,8 +1465,8 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         _catalogController.search(
           value: _searchController.text,
           mode: mode ?? 'any',
-          categoryId: null,
-          brandId: null,
+          categoryId: _catalogController.selectedCategoryId,
+          brandId: _catalogController.selectedBrandId,
         ),
       );
     });
@@ -981,7 +1523,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _chooseProduct(CatalogProduct product) async {
-    if (_isChangingCart) {
+    if (_isChangingCart || _isSubmitting) {
       return;
     }
     if (_activeCartId == null) {
@@ -1098,6 +1640,28 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                               'Composition : ${selectedVariation.components.map((component) => '${component.productName} × ${_formatQuantity(component.quantity)}').join(', ')}',
                             ),
                           ],
+                          if (product.units.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Unité : ${product.units.map((unit) => unit.shortName).join(', ')}',
+                            ),
+                          ],
+                          for (final promotion
+                              in _catalogController.promotionsFor(
+                                product,
+                                selectedVariation,
+                              ))
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Chip(
+                                avatar: const Icon(Icons.local_offer_outlined),
+                                label: Text(
+                                  '${promotion.name} · '
+                                  '${promotion.amount}'
+                                  '${promotion.type == 'percentage' ? '%' : ''}',
+                                ),
+                              ),
+                            ),
                           if (selectedVariation.lots.isNotEmpty) ...[
                             const SizedBox(height: 12),
                             DropdownButtonFormField<int?>(
@@ -1246,6 +1810,16 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     });
     _changedCart();
     _showMessage('${product.name} ajouté au panier.');
+  }
+
+  Future<void> _toggleFavorite(CatalogProduct product) async {
+    try {
+      await _catalogController.toggleFavorite(product.id);
+    } on AuthSessionStorageException catch (error) {
+      _showMessage(error.message);
+    } on ProductCatalogStorageException catch (error) {
+      _showMessage(error.message);
+    }
   }
 
   void _changedCart() {
@@ -1423,6 +1997,10 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
 
     final requestUuid = _activePendingSale?.id ?? _newRequestUuid();
     final payload = _salePayload()..['request_uuid'] = requestUuid;
+    if (_activeServerTransactionId != null) {
+      payload['server_draft_id'] = _activeServerTransactionId;
+      payload['server_draft_kind'] = _activeServerTransactionKind;
+    }
     PosQuote? authoritativeQuote;
     var saleSubmissionStarted = false;
     setState(() => _isSubmitting = true);
@@ -1436,9 +2014,15 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         );
         return;
       }
-      final quoteData = await widget.authController.quotePosSale(
-        Map<String, Object?>.from(payload)..remove('request_uuid'),
-      );
+      final quoteRequest = Map<String, Object?>.from(payload)
+        ..remove('request_uuid')
+        ..remove('server_draft_id')
+        ..remove('server_draft_kind');
+      if (_activeServerTransactionKind == 'suspended' &&
+          _activeServerTransactionId != null) {
+        quoteRequest['reserved_transaction_id'] = _activeServerTransactionId;
+      }
+      final quoteData = await widget.authController.quotePosSale(quoteRequest);
       authoritativeQuote = PosQuote.fromJson(quoteData);
       final displayedTotal = _quote?.total ?? _localEstimate;
       final pendingTotalChanged =
@@ -1463,7 +2047,10 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       );
       await _savePendingRecord(pending);
       saleSubmissionStarted = true;
-      final receiptData = await widget.authController.createPosSale(sale);
+      final serverDraftId = sale['server_draft_id'];
+      final receiptData = serverDraftId is int
+          ? await widget.authController.finalizePosDraft(serverDraftId, sale)
+          : await widget.authController.createPosSale(sale);
       final receipt = PosReceipt.fromJson(receiptData);
       await widget.pendingSalesRepository.markSynchronized(requestUuid);
       await _deleteActiveDraft();
@@ -1474,6 +2061,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         _pendingSales.removeWhere((record) => record.id == requestUuid);
         _clearCart();
       });
+      unawaited(_syncServerCarts());
       await _showReceipt(receipt);
     } on AuthNetworkException catch (error) {
       await _keepSalePending(
@@ -1701,11 +2289,19 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
         }
         var submissionAttempted = false;
         try {
+          final quoteRequest = Map<String, Object?>.from(record.payload)
+            ..remove('request_uuid')
+            ..remove('expected_total')
+            ..remove('submission_may_have_completed')
+            ..remove('server_draft_id')
+            ..remove('server_draft_kind');
+          if (record.payload['server_draft_kind'] == 'suspended' &&
+              record.payload['server_draft_id'] is int) {
+            quoteRequest['reserved_transaction_id'] =
+                record.payload['server_draft_id'];
+          }
           final quoteData = await widget.authController.quotePosSale(
-            Map<String, Object?>.from(record.payload)
-              ..remove('request_uuid')
-              ..remove('expected_total')
-              ..remove('submission_may_have_completed'),
+            quoteRequest,
           );
           final quote = PosQuote.fromJson(quoteData);
           final mayHaveCompleted =
@@ -1733,7 +2329,12 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
           );
           await widget.pendingSalesRepository.update(attempted);
           submissionAttempted = true;
-          await widget.authController.createPosSale(sale);
+          final serverDraftId = sale['server_draft_id'];
+          if (serverDraftId is int) {
+            await widget.authController.finalizePosDraft(serverDraftId, sale);
+          } else {
+            await widget.authController.createPosSale(sale);
+          }
           await widget.pendingSalesRepository.markSynchronized(record.id);
           synchronized++;
         } on AuthNetworkException catch (error) {
@@ -1837,6 +2438,22 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     final rawItems = record.payload['items'];
     if (rawItems is! List) {
       _showMessage('Les articles de cette vente en attente sont invalides.');
+      return;
+    }
+    final serverDraftId = record.payload['server_draft_id'];
+    final serverDraftKind = record.payload['server_draft_kind'];
+    if ((serverDraftId != null &&
+            (serverDraftId is! int || serverDraftId < 1)) ||
+        (serverDraftKind != null &&
+            (serverDraftKind is! String ||
+                !const {
+                  'draft',
+                  'quotation',
+                  'suspended',
+                }.contains(serverDraftKind)))) {
+      _showMessage(
+        'La référence serveur de cette vente en attente est invalide.',
+      );
       return;
     }
     final lines = <_CartLine>[];
@@ -1986,15 +2603,9 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       return;
     }
 
-    for (final payment in _payments) {
-      payment.dispose();
-    }
-    for (final charge in _additionalCharges) {
-      charge.dispose();
-    }
-    for (final line in _cart) {
-      line.dispose();
-    }
+    final previousCart = _cart;
+    final previousPayments = _payments;
+    final previousCharges = _additionalCharges;
     setState(() {
       _cart = lines;
       _payments = payments;
@@ -2014,9 +2625,16 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
       _notesController.text = record.payload['notes'] as String? ?? '';
       _activeCartId = _newRequestUuid();
       _activeCartCreatedAt = DateTime.now();
+      _activeServerTransactionId = serverDraftId as int?;
+      _activeServerTransactionKind = serverDraftKind as String? ?? 'draft';
       _activePendingSale = record;
       _selectedDestinationIndex = 2;
     });
+    _disposeCartControllersAfterFrame(
+      previousCart,
+      previousPayments,
+      previousCharges,
+    );
     _changedCart();
   }
 
@@ -2213,8 +2831,8 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   Future<void> _removeLine(_CartLine line) async {
     setState(() {
       _cart.remove(line);
-      line.dispose();
     });
+    _disposeCartControllersAfterFrame([line], const [], const []);
     _changedCart();
   }
 
@@ -2225,6 +2843,8 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     _cart = [];
     _activeCartId = null;
     _activeCartCreatedAt = null;
+    _activeServerTransactionId = null;
+    _activeServerTransactionKind = 'draft';
     _quote = null;
     _quoteError = null;
     _activePendingSale = null;
@@ -2238,6 +2858,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     _selectedDestinationIndex = 0;
     final configuration = _configuration;
     if (configuration != null) {
+      _selectedCustomerId = configuration.defaultCustomerId;
       _initializePaymentMethods(configuration);
     }
     _disposeCartControllersAfterFrame(
@@ -2342,12 +2963,14 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
           if (registerOpen)
             IconButton(
               tooltip: 'Créer un nouveau panier',
-              onPressed: _isChangingCart ? null : _createSuspendedCart,
+              onPressed: _isChangingCart || _isSubmitting
+                  ? null
+                  : _createSuspendedCart,
               icon: const Icon(Icons.add_shopping_cart),
             ),
           IconButton(
             tooltip: 'Scanner un code-barres',
-            onPressed: _isChangingCart ? null : _openScanner,
+            onPressed: _isChangingCart || _isSubmitting ? null : _openScanner,
             icon: const Icon(Icons.qr_code_scanner),
           ),
           if (_currentPendingSales.isNotEmpty)
@@ -2443,9 +3066,12 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 Expanded(
-                  child: KeyedSubtree(
-                    key: ValueKey(_selectedDestinationIndex),
-                    child: _selectedDestination(),
+                  child: AbsorbPointer(
+                    absorbing: _isSubmitting || _isChangingCart,
+                    child: KeyedSubtree(
+                      key: ValueKey(_selectedDestinationIndex),
+                      child: _selectedDestination(),
+                    ),
                   ),
                 ),
                 if (_activeCartId != null)
@@ -2536,7 +3162,7 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
   };
 
   Future<void> _selectDestination(int index) async {
-    if (_isChangingCart) {
+    if (_isChangingCart || _isSubmitting) {
       return;
     }
     if (index == _selectedDestinationIndex) {
@@ -2674,6 +3300,19 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
+            IconButton(
+              tooltip: 'Synchroniser avec TicketMarchand',
+              onPressed: _isSyncingServerCarts
+                  ? null
+                  : () => unawaited(_syncServerCarts()),
+              icon: _isSyncingServerCarts
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync),
+            ),
             FilledButton.icon(
               onPressed: _isChangingCart ? null : _createSuspendedCart,
               icon: const Icon(Icons.add),
@@ -2682,6 +3321,17 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
           ],
         ),
       ),
+      if (_serverCartSyncError != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Synchronisation serveur : $_serverCartSyncError',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        ),
       if (_currentPendingSales.isNotEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -2716,11 +3366,16 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                         child: Icon(Icons.shopping_basket_outlined),
                       ),
                       title: Text(
-                        'Panier ${cart.id.length > 8 ? cart.id.substring(0, 8) : cart.id}',
+                        '${switch (cart.kind) {
+                          'quotation' => 'Devis',
+                          'suspended' => 'Vente suspendue',
+                          _ => 'Brouillon',
+                        }} ${cart.id.length > 8 ? cart.id.substring(0, 8) : cart.id}',
                       ),
                       subtitle: Text(
                         '${_formatQuantity(cart.productUnits)} article(s) · '
-                        '${_formatAmount(cart.estimatedTotal)} · $date',
+                        '${_formatAmount(cart.estimatedTotal)} · $date'
+                        '${cart.serverTransactionId == null ? ' · Local à synchroniser' : ' · Serveur'}',
                       ),
                       onTap: _isChangingCart
                           ? null
@@ -2766,9 +3421,119 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
               tooltip: _showOnlyFavorites
                   ? 'Afficher tous les produits'
                   : 'Afficher les favoris',
-              onPressed: () =>
-                  setState(() => _showOnlyFavorites = !_showOnlyFavorites),
+              onPressed: () => setState(() {
+                _showOnlyFavorites = !_showOnlyFavorites;
+                if (_showOnlyFavorites) {
+                  _showRecentlySold = false;
+                }
+              }),
               icon: Icon(_showOnlyFavorites ? Icons.star : Icons.star_border),
+            ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<int?>(
+                key: ValueKey(
+                  'pos-category-${_catalogController.selectedCategoryId}',
+                ),
+                initialValue: _catalogController.selectedCategoryId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Catégorie',
+                  isDense: true,
+                ),
+                items: [
+                  const DropdownMenuItem<int?>(
+                    value: null,
+                    child: Text('Toutes'),
+                  ),
+                  for (final category in _catalogController.filters.categories)
+                    DropdownMenuItem<int?>(
+                      value: category.id,
+                      child: Text(
+                        category.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (value) => unawaited(
+                  _catalogController.search(
+                    value: _searchController.text,
+                    categoryId: value,
+                    brandId: _catalogController.selectedBrandId,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DropdownButtonFormField<int?>(
+                key: ValueKey(
+                  'pos-brand-${_catalogController.selectedBrandId}',
+                ),
+                initialValue: _catalogController.selectedBrandId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Marque',
+                  isDense: true,
+                ),
+                items: [
+                  const DropdownMenuItem<int?>(
+                    value: null,
+                    child: Text('Toutes'),
+                  ),
+                  for (final brand in _catalogController.filters.brands)
+                    DropdownMenuItem<int?>(
+                      value: brand.id,
+                      child: Text(
+                        brand.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (value) => unawaited(
+                  _catalogController.search(
+                    value: _searchController.text,
+                    categoryId: _catalogController.selectedCategoryId,
+                    brandId: value,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        child: Wrap(
+          spacing: 8,
+          children: [
+            FilterChip(
+              label: const Text('Favoris'),
+              selected: _showOnlyFavorites,
+              onSelected: (selected) => setState(() {
+                _showOnlyFavorites = selected;
+                if (selected) {
+                  _showRecentlySold = false;
+                }
+              }),
+            ),
+            FilterChip(
+              label: const Text('Récemment vendus'),
+              selected: _showRecentlySold,
+              onSelected: (selected) => setState(() {
+                _showRecentlySold = selected;
+                if (selected) {
+                  _showOnlyFavorites = false;
+                }
+              }),
             ),
           ],
         ),
@@ -2802,6 +3567,18 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                         _catalogController.favorites.contains(product.id),
                   )
                   .toList(growable: false);
+            }
+            if (_showRecentlySold) {
+              final recentIds = _catalogController.recentlySold
+                  .map((product) => product.id)
+                  .toList(growable: false);
+              final productsById = {
+                for (final product in products) product.id: product,
+              };
+              products = [
+                for (final id in recentIds)
+                  if (productsById.containsKey(id)) productsById[id]!,
+              ];
             }
             if (_catalogController.isLoading && products.isEmpty) {
               return const Center(child: CircularProgressIndicator());
@@ -2858,13 +3635,43 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: Text(
-                                product.name,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelLarge,
-                              ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    product.name,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelLarge,
+                                  ),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 28,
+                                    height: 28,
+                                  ),
+                                  tooltip:
+                                      _catalogController.favorites.contains(
+                                        product.id,
+                                      )
+                                      ? 'Retirer des favoris'
+                                      : 'Ajouter aux favoris',
+                                  onPressed: () =>
+                                      unawaited(_toggleFavorite(product)),
+                                  icon: Icon(
+                                    _catalogController.favorites.contains(
+                                          product.id,
+                                        )
+                                        ? Icons.star
+                                        : Icons.star_border,
+                                    size: 18,
+                                  ),
+                                ),
+                              ],
                             ),
                             Row(
                               children: [
@@ -2914,12 +3721,42 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Vente en cours',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _isChangingCart
+                  ? null
+                  : () => unawaited(_selectDestination(0)),
+              icon: const Icon(Icons.pause_circle_outline),
+              label: const Text('Suspendre'),
+            ),
+          ],
+        ),
         if (_currentPendingSales.isNotEmpty) _pendingSalesCard(),
         if (_cart.isEmpty)
-          const Card(
+          Card(
             child: Padding(
-              padding: EdgeInsets.all(20),
-              child: Center(child: Text('Le panier est vide.')),
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  const Icon(Icons.shopping_cart_outlined, size: 40),
+                  const SizedBox(height: 8),
+                  const Text('Le panier est vide.'),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () =>
+                        setState(() => _selectedDestinationIndex = 1),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Ajouter des produits'),
+                  ),
+                ],
+              ),
             ),
           )
         else
@@ -2960,9 +3797,11 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
                   IconButton(
                     tooltip: 'Supprimer les frais',
                     onPressed: () {
-                      setState(() {
-                        _additionalCharges.removeAt(index).dispose();
-                      });
+                      final removed = _additionalCharges[index];
+                      setState(() => _additionalCharges.removeAt(index));
+                      _disposeCartControllersAfterFrame(const [], const [], [
+                        removed,
+                      ]);
                       _changedCart();
                     },
                     icon: const Icon(Icons.remove_circle_outline),
@@ -3367,9 +4206,11 @@ class _PosScreenState extends State<PosScreen> with WidgetsBindingObserver {
               IconButton(
                 tooltip: 'Supprimer le paiement',
                 onPressed: () {
-                  setState(() {
-                    _payments.removeAt(index).dispose();
-                  });
+                  final removed = _payments[index];
+                  setState(() => _payments.removeAt(index));
+                  _disposeCartControllersAfterFrame(const [], [
+                    removed,
+                  ], const []);
                   _changedCart();
                 },
                 icon: const Icon(Icons.remove_circle_outline),

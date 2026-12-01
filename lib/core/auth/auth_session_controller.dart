@@ -382,6 +382,80 @@ class AuthSessionController extends ChangeNotifier {
     });
   }
 
+  Future<Map<String, dynamic>> fetchPosTransactions(
+    String kind, {
+    int page = 1,
+    int perPage = 100,
+  }) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      return api.fetchPosTransactions(
+        current,
+        locationId: location.id,
+        kind: kind,
+        page: page,
+        perPage: perPage,
+      );
+    });
+  }
+
+  Future<Map<String, dynamic>> fetchPosTransaction(int transactionId) {
+    return _authorizedPosRequest(
+      (current) => api.fetchPosTransaction(current, transactionId),
+    );
+  }
+
+  Future<Map<String, dynamic>> createPosDraft(Map<String, Object?> draft) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      final request = Map<String, Object?>.from(draft)
+        ..['location_id'] = location.id;
+      return api.createPosDraft(current, request);
+    });
+  }
+
+  Future<Map<String, dynamic>> updatePosDraft(
+    int transactionId,
+    Map<String, Object?> draft,
+  ) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      final request = Map<String, Object?>.from(draft)
+        ..['location_id'] = location.id;
+      return api.updatePosDraft(current, transactionId, request);
+    });
+  }
+
+  Future<Map<String, dynamic>> finalizePosDraft(
+    int transactionId,
+    Map<String, Object?> sale,
+  ) {
+    return _authorizedPosRequest((current) {
+      final location = selectedWorkLocation;
+      if (location == null) {
+        throw StateError('A work location must be selected first.');
+      }
+      final request = Map<String, Object?>.from(sale)
+        ..['location_id'] = location.id;
+      return api.finalizePosDraft(current, transactionId, request);
+    });
+  }
+
+  Future<Map<String, dynamic>> deletePosDraft(int transactionId) {
+    return _authorizedPosRequest(
+      (current) => api.deletePosDraft(current, transactionId),
+    );
+  }
+
   Future<Map<String, dynamic>> _authorizedPosRequest(
     Future<Map<String, dynamic>> Function(AuthSession current) request,
   ) async {

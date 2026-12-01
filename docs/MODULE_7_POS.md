@@ -2,11 +2,29 @@
 
 ## Utilisation
 
-Depuis le tableau de bord, ouvrez **Point de vente**. Recherchez un produit par
-nom ou SKU, ou utilisez le scanner pour le retrouver par code-barres. Choisissez
-la variante, ajustez la quantité, puis ouvrez l’onglet **Panier** pour associer
-un client, saisir les remises autorisées, taxes, frais et notes, et répartir le
-règlement entre plusieurs moyens de paiement.
+Après connexion, **Point de vente** est l’écran d’accueil. Ouvrez la caisse si
+elle est fermée. La navigation **Paniers / Produits / Vente** sépare les
+opérations : créez plusieurs paniers, reprenez ou supprimez un panier suspendu,
+cherchez dans le catalogue local SQLite, puis finalisez la vente. Les paniers
+suspendus sont conservés sur cet appareil et isolés par utilisateur, entreprise
+et emplacement. Dès qu’une connexion est disponible, les brouillons locaux sont
+synchronisés avec TicketMarchand et les brouillons, devis et ventes suspendues
+du serveur apparaissent dans la même liste. Le bouton d’ajout de panier reste
+disponible dans la barre d’actions.
+
+Dans **Produits**, recherchez par nom ou SKU, filtrez par catégorie et marque,
+consultez les favoris et les produits récemment vendus, ou ouvrez le scanner
+caméra. Un résultat ouvre la fiche de sélection avant ajout : variante, quantité,
+stock et lot. La fiche affiche les promotions connues du catalogue; TicketMarchand
+reste la source d’autorité pour les prix et les promotions lors du devis.
+Le scanner caméra reconnaît EAN-13, EAN-8, UPC, Code 128 et QR Code, avec flash
+si le matériel le permet. La saisie manuelle et les lecteurs Bluetooth HID sont
+également disponibles.
+
+Dans **Vente**, associez un client, saisissez les remises autorisées, taxes,
+frais et notes, puis répartissez le règlement entre plusieurs moyens de
+paiement. Les lignes restent modifiables depuis leur fiche : variante, quantité,
+remise, prix selon permission, lot et numéros de série.
 Les produits avec lots proposent le choix d’un lot disponible ou l’allocation
 automatique FIFO de TicketMarchand. Pour les produits sérialisés, saisissez un
 IMEI ou numéro de série par unité; le serveur vérifie le nombre de valeurs et
@@ -48,6 +66,12 @@ Les routes authentifiées sont :
 - `POST /api/mytmpos/pos/register/open`
 - `POST /api/mytmpos/pos/register/close`
 - `POST /api/mytmpos/pos/quote`
+- `GET /api/mytmpos/pos/transactions?location_id={id}&kind=draft|quotation|suspended`
+- `GET /api/mytmpos/pos/transactions/{id}`
+- `POST /api/mytmpos/pos/drafts` (`kind` et `request_uuid` uniques)
+- `PUT /api/mytmpos/pos/drafts/{id}` (modifier l’opération et son `kind`)
+- `POST /api/mytmpos/pos/drafts/{id}/finalize` (total attendu et paiements)
+- `DELETE /api/mytmpos/pos/drafts/{id}`
 - `POST /api/mytmpos/pos/sales`
 
 Le devis et la validation utilisent les produits, prix, promotions, taxes,
@@ -69,8 +93,29 @@ normalise les valeurs sans tenir compte de la casse et impose l’unicité par
 entreprise, pour les ventes web comme mobiles. Les notes MyTMPOS déjà présentes
 sont importées lors de la migration.
 
+## Synchronisation des opérations
+
+- La liste des paniers se synchronise au démarrage, au retour au premier plan,
+  lors du retour du réseau et après une modification locale. Les appels de liste
+  sont paginés; les détails complets sont renvoyés dans chaque page pour éviter
+  une requête par panier.
+- Un panier hors connexion conserve son contenu chiffré sur l’appareil. Les
+  paniers ayant une transaction serveur sont modifiés ou supprimés sur le
+  serveur; une vente finalisée à partir d’un brouillon ou d’une vente suspendue
+  utilise l’identifiant serveur de cette opération. La validation demeure
+  idempotente et les erreurs réseau laissent l’opération en attente pour une
+  nouvelle tentative.
+- Les données de catalogue sont nécessaires pour reprendre et modifier une
+  opération serveur. Si un produit ou un lot manque dans SQLite, l’application
+  signale l’erreur sans supprimer ni modifier l’opération distante.
+- L’accès aux opérations reste limité par les permissions TicketMarchand,
+  l’entreprise, l’emplacement et, selon les permissions, le propriétaire.
+
 ## Limites actuelles
 
+- Les réglages web tels que les tables/service restaurant, les balances, les
+  détails de carte, les dénominations d’espèces et l’impression intégrée ne sont
+  pas fournis par les routes POS mobiles actuelles.
 - Le POS web demande un numéro par unité pour les produits sérialisés.
 - Un numéro reste réservé tant que la vente correspondante existe; un retour ne
   le rend pas automatiquement disponible à la revente.
